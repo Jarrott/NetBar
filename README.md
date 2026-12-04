@@ -13,14 +13,28 @@
 
 <sub>截图使用示例数据（文档保留 IP 段），会随 GitHub 浅色 / 深色主题自动切换。</sub>
 
-## 构建 / 运行
+## 下载安装
+
+1. 到 [Releases](https://github.com/rutmular-oss/NetBar/releases/latest) 下载 `NetBar-x.y.z.zip`，解压后把 `NetBar.app` 拖进「应用程序」。
+2. 应用没有经过 Apple 公证，第一次打开会被拦截。在终端执行下面这条命令去掉隔离标记，再打开即可：
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/NetBar.app
+   ```
+
+   或者先双击一次，再到「系统设置 → 隐私与安全性」底部点「仍要打开」。
+3. 在菜单「设置 → 开机启动」里勾选，以后开机自动运行。
+
+支持 macOS 13 及以上，Apple Silicon 和 Intel 通用。
+
+## 从源码构建
 
 ```bash
 ./build.sh
 open build/NetBar.app
 ```
 
-安装到应用程序：`cp -R build/NetBar.app /Applications/`，然后在菜单「设置 → 开机启动」里勾选。
+会生成 `build/NetBar.app`（通用二进制）和发布用的 `build/NetBar-<版本>.zip`。版本号取自 `Info.plist` 的 `CFBundleShortVersionString`。
 
 ## 什么时候会刷新
 
