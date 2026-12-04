@@ -11,7 +11,7 @@ struct ReleaseInfo: Sendable {
 }
 
 enum UpdateError: LocalizedError {
-    case noAsset, badResponse(Int), checksum, badBundle(String), notWritable(String), unzip
+    case noAsset, badResponse(Int), checksum, badBundle(String), notWritable(String), translocated, unzip
 
     var errorDescription: String? {
         switch self {
@@ -20,6 +20,8 @@ enum UpdateError: LocalizedError {
         case .checksum: return "安装包校验失败（SHA-256 不一致），已放弃升级"
         case .badBundle(let why): return "安装包不正确：\(why)"
         case .notWritable(let p): return "没有权限替换 \(p)，请手动下载新版本"
+        case .translocated:
+            return "NetBar 正从系统的隔离位置运行，无法自动升级。请把 NetBar 拖进「应用程序」后重新打开，再升级"
         case .unzip: return "解压安装包失败"
         }
     }
@@ -127,9 +129,26 @@ enum Updater {
         return app
     }
 
-    /// 退出后由一个独立的小脚本替换应用并重新打开；替换失败会还原旧版本
+    /// 应用真正所在的位置。
+    /// 带「来自互联网」隔离标记的应用，macOS 会从一个只读的临时副本运行（App Translocation），
+    /// Bundle.main 指向的是那个副本，替换它没有意义，要找回原来的路径。
+    static func originalBundleURL() throws -> URL {
+        let url = Bundle.main.bundleURL
+        guard url.path.contains("/AppTranslocation/") else { return url }
+        typealias CreateOriginal = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+        guard let lib = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
+              let sym = dlsym(lib, "SecTranslocateCreateOriginalPathForURL"),
+              let original = unsafeBitCast(sym, to: CreateOriginal.self)(url as CFURL, nil)?.takeRetainedValue() as URL?,
+              !original.path.contains("/AppTranslocation/") else {
+            throw UpdateError.translocated
+        }
+        return original.standardizedFileURL
+    }
+
+    /// 退出后由一个独立的小脚本替换应用并重新打开；替换失败会还原旧版本。
+    /// 新版本会去掉隔离标记，所以重新打开后不会再从临时副本运行。
     static func installAndRelaunch(_ newApp: URL) throws {
-        let target = Bundle.main.bundleURL
+        let target = try originalBundleURL()
         let parent = target.deletingLastPathComponent().path
         guard FileManager.default.isWritableFile(atPath: parent),
               FileManager.default.isWritableFile(atPath: target.path) else {
