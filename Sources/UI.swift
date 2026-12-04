@@ -20,6 +20,12 @@ final class Model: ObservableObject {
     @Published var helperInstalled = false
     @Published var guardEnabled = true
     @Published var guardSummary = ""
+
+    // 应用内升级
+    @Published var updateVersion: String?
+    @Published var updatePage: URL?
+    @Published var updating = false
+    @Published var updateError: String?
     @Published var blocked = false
     @Published var blockReason: String?
     @Published var blockedAt: Date?
@@ -82,9 +88,14 @@ struct CardView: View {
     var onCopy: (String) -> Void
     var onRestore: () -> Void = {}
     var onInstall: () -> Void = {}
+    var onUpdate: () -> Void = {}
+    var onOpenRelease: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if model.updateVersion != nil {
+                UpdateBanner(model: model, onUpdate: onUpdate, onOpenRelease: onOpenRelease)
+            }
             if model.blocked {
                 BlockedBanner(model: model, onRestore: onRestore)
             } else if let w = model.guardWarning {
@@ -479,5 +490,59 @@ struct GuardStatus: View {
         if model.blocked { return Color(nsColor: .systemRed) }
         if !model.guardEnabled { return .secondary }
         return model.helperInstalled ? Color(nsColor: .systemGreen) : .orange
+    }
+}
+
+// MARK: - 新版本横幅
+
+private struct UpdateBanner: View {
+    @ObservedObject var model: Model
+    var onUpdate: () -> Void
+    var onOpenRelease: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("发现新版本 \(model.updateVersion ?? "")").font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 4) {
+                        Text("当前 \(Updater.currentVersion)").foregroundStyle(.secondary)
+                        Text("·").foregroundStyle(.secondary)
+                        Button("查看更新内容", action: onOpenRelease)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .font(.system(size: 11))
+                }
+                Spacer(minLength: 4)
+                if model.updating {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button(action: onUpdate) {
+                        Text("立即升级")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if model.updating {
+                Text("正在下载并校验，完成后会自动重启 NetBar…")
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let e = model.updateError {
+                Text(e).font(.system(size: 10.5)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.accentColor.opacity(0.10)))
     }
 }

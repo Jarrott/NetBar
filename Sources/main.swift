@@ -27,6 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 已经提醒过「未安装断网组件」的 IP，避免每次轮询都弹通知
     private var warnedIP: String?
 
+    // 应用内升级
+    private var pendingRelease: ReleaseInfo?
+    private var updateTimer: Timer?
+    private var updateItem: NSMenuItem!
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let b = statusItem.button {
@@ -60,7 +65,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if Guard.enabled && needsInstall && !Guard.installDeclined && KillSwitch.bundledHelper != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.installHelper(auto: true) }
             }
+            self.startUpdateChecks()
         }
+    }
+
+    // MARK: 应用内升级
+
+    /// 启动 5 秒后检查一次，之后每 6 小时检查一次
+    private func startUpdateChecks() {
+        updateTimer?.invalidate()
+        guard Updater.autoCheck else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.checkForUpdates(manual: false) }
+        let t = Timer(timeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForUpdates(manual: false) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        updateTimer = t
+    }
+
+    @objc private func checkForUpdatesFromMenu() { checkForUpdates(manual: true) }
+
+    private func checkForUpdates(manual: Bool) {
+        guard !model.blocked, !model.updating else {
+            if manual && model.blocked { alert("暂时无法检查更新", "当前处于断网状态。") }
+            return
+        }
+        Task { @MainActor in
+            do {
+                let r = try await Updater.fetchLatest()
+                if Updater.isNewer(r.version, than: Updater.currentVersion) {
+                    self.pendingRelease = r
+                    self.model.updateVersion = r.version
+                    self.model.updatePage = r.pageURL
+                    self.model.updateError = nil
+                    self.debugLog("[update] 发现新版本 \(r.version)（当前 \(Updater.currentVersion)）")
+                    if ProcessInfo.processInfo.environment["NETBAR_DEBUG_AUTO_UPDATE"] != nil { self.startUpdate() }
+                } else {
+                    self.pendingRelease = nil
+                    self.model.updateVersion = nil
+                    self.debugLog("[update] 已是最新版本 \(Updater.currentVersion)")
+                    if manual { self.alert("已是最新版本", "NetBar \(Updater.currentVersion) 是目前的最新版本。") }
+                }
+            } catch {
+                self.debugLog("[update] 检查失败：\(error.localizedDescription)")
+                if manual { self.alert("检查更新失败", error.localizedDescription) }
+            }
+            self.resizeCard()
+        }
+    }
+
+    @objc private func startUpdate() {
+        guard let r = pendingRelease, !model.updating else { return }
+        model.updating = true
+        model.updateError = nil
+        resizeCard()
+        Task { @MainActor in
+            do {
+                let app = try await Updater.download(r)
+                self.debugLog("[update] 已下载并校验 \(r.version)，准备替换并重启")
+                try Updater.installAndRelaunch(app)
+                NSApp.terminate(nil)
+            } catch {
+                self.model.updating = false
+                self.model.updateError = error.localizedDescription
+                self.debugLog("[update] 升级失败：\(error.localizedDescription)")
+                self.resizeCard()
+            }
+        }
+    }
+
+    private func openReleasePage() {
+        NSWorkspace.shared.open(model.updatePage ?? Updater.releasesPage)
     }
 
     /// 把防护设置同步到卡片
@@ -373,13 +448,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model: model,
             onCopy: { [weak self] s in self?.copy(s) },
             onRestore: { [weak self] in self?.restoreNetwork() },
-            onInstall: { [weak self] in self?.installHelper(auto: false) }))
+            onInstall: { [weak self] in self?.installHelper(auto: false) },
+            onUpdate: { [weak self] in self?.startUpdate() },
+            onOpenRelease: { [weak self] in self?.openReleasePage() }))
         let cardItem = NSMenuItem()
         cardItem.view = cardHost
         m.addItem(cardItem)
         resizeCard()
 
         m.addItem(.separator())
+        updateItem = item("升级到新版本", "arrow.down.circle", #selector(startUpdate))
+        m.addItem(updateItem)
         restoreItem = item("恢复放行网络", "checkmark.shield", #selector(restoreNetwork))
         m.addItem(restoreItem)
         refreshItem = item("立即刷新", "arrow.clockwise", #selector(refresh), key: "r")
@@ -391,6 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = item("设置", "gearshape", nil)
         settings.submenu = settingsMenu
         m.addItem(settings)
+        m.addItem(item("检查更新…", "arrow.triangle.2.circlepath", #selector(checkForUpdatesFromMenu)))
         m.addItem(item("退出 NetBar", "power", #selector(NSApplication.terminate(_:)), key: "q", target: NSApp))
 
         statusItem.menu = m
@@ -415,6 +495,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshItem.isEnabled = model.online && !model.blocked
         copyItem.isEnabled = model.current != nil
         restoreItem.isHidden = !model.blocked
+        updateItem.isHidden = model.updateVersion == nil
+        updateItem.isEnabled = !model.updating
+        updateItem.title = model.updating ? "正在升级…" : "升级到 \(model.updateVersion ?? "")"
         rebuildSettings()
     }
 
@@ -464,6 +547,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         sm.addItem(login)
+        let auto = NSMenuItem(title: "自动检查更新", action: #selector(toggleAutoUpdate), keyEquivalent: "")
+        auto.target = self
+        auto.state = Updater.autoCheck ? .on : .off
+        sm.addItem(auto)
+
+        sm.addItem(.separator())
+        let ver = NSMenuItem(title: "NetBar \(Updater.currentVersion)", action: nil, keyEquivalent: "")
+        ver.isEnabled = false
+        sm.addItem(ver)
+    }
+
+    @objc private func toggleAutoUpdate() {
+        Updater.autoCheck.toggle()
+        startUpdateChecks()
     }
 
     private func buildGuardMenu() -> NSMenu {

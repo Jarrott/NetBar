@@ -30,6 +30,11 @@ struct Screenshots {
             let b = sampleModel(); b.guardEnabled = false
             save(CardView(model: b, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/disabled.png")
+            let c = sampleModel(); c.updateVersion = "1.2.0"
+            save(CardView(model: c, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/update.png")
+            let d = sampleModel(); d.updateVersion = "1.2.0"; d.updating = true
+            save(CardView(model: d, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
+                 to: "\(review)/updating.png")
         }
         print("screenshots written to \(out)")
     }

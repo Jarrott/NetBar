@@ -38,6 +38,18 @@
 
 支持 macOS 13 及以上，Apple Silicon 和 Intel 通用。
 
+## 应用内升级
+
+NetBar 启动 5 秒后会检查一次 GitHub 上的最新版本，之后每 6 小时检查一次。有新版本时，卡片顶部会出现蓝色横幅「发现新版本 x.y.z」，点「立即升级」即可：
+
+1. 下载新版本安装包，核对 GitHub 提供的 SHA-256；
+2. 解压后检查应用标识、版本号和签名；
+3. 退出并替换当前的 NetBar.app，然后自动重新打开。替换失败会还原旧版本。
+
+也可以在菜单里点「检查更新…」手动检查，在「设置 → 自动检查更新」里关闭自动检查。断网期间不会检查。应用所在的文件夹需要有写入权限（放在「应用程序」里的管理员账户默认可以），否则会提示手动下载。
+
+> 应用内升级从 1.2.0 开始提供。1.1.0 及更早版本需要手动下载一次新版本，之后就可以在软件里直接升级了。
+
 ## 从源码构建
 
 ```bash
@@ -116,6 +128,7 @@ ip-api.com 免费版限 45 次/分钟，默认间隔远低于这个值。
 - `Sources/Lookup.swift`：数据模型、IP 查询、线路类型判断、偏好设置
 - `Sources/UI.swift`：菜单栏彩色徽章、下拉信息卡片（SwiftUI）
 - `Sources/KillSwitch.swift`：安全防护规则、断网组件调用与安装、内网 IP 读取
+- `Sources/Updater.swift`：应用内升级（检查 GitHub Releases、下载校验、替换重启）
 - `Sources/main.swift`：菜单栏入口、网络 / 代理变化监听、定时刷新、自动断网、菜单
 - `Resources/netbar-pf.sh`：断网组件（pf 规则），`Resources/install-helper.sh`：安装 / 卸载脚本
 - `tools/make_icon.swift`：生成应用图标（第一次构建时自动执行，删掉 `build/AppIcon.icns` 会重新生成）
