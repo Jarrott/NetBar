@@ -11,7 +11,7 @@ struct ReleaseInfo: Sendable {
 }
 
 enum UpdateError: LocalizedError {
-    case noAsset, badResponse(Int), checksum, badBundle(String), notWritable(String), translocated, unzip
+    case noAsset, badResponse(Int), checksum, badBundle(String), notWritable(String), translocated, cancelled, unzip
 
     var errorDescription: String? {
         switch self {
@@ -19,7 +19,8 @@ enum UpdateError: LocalizedError {
         case .badResponse(let c): return "下载失败（HTTP \(c)）"
         case .checksum: return "安装包校验失败（SHA-256 不一致），已放弃升级"
         case .badBundle(let why): return "安装包不正确：\(why)"
-        case .notWritable(let p): return "没有权限替换 \(p)，请手动下载新版本"
+        case .notWritable(let p): return "没能替换 \(p)，请手动下载新版本"
+        case .cancelled: return "已取消升级（需要管理员密码才能替换应用）"
         case .translocated:
             return "NetBar 正从系统的隔离位置运行，无法自动升级。请把 NetBar 拖进「应用程序」后重新打开，再升级"
         case .unzip: return "解压安装包失败"
@@ -145,37 +146,71 @@ enum Updater {
         return original.standardizedFileURL
     }
 
-    /// 退出后由一个独立的小脚本替换应用并重新打开；替换失败会还原旧版本。
-    /// 新版本会去掉隔离标记，所以重新打开后不会再从临时副本运行。
+    /// 替换应用并重新打开；替换失败会还原旧版本。新版本会去掉隔离标记，重新打开后不会再从临时副本运行。
+    /// - 应用所在位置可写：NetBar 退出后，由一个独立的小脚本替换并重新打开。
+    /// - 不可写（标准用户账户，或放在需要管理员权限的位置）：弹出系统管理员授权框，
+    ///   授权后立即替换（正在运行的 NetBar 不受影响），NetBar 退出后打开新版本。
     static func installAndRelaunch(_ newApp: URL) throws {
-        let target = try originalBundleURL()
-        let parent = target.deletingLastPathComponent().path
-        guard FileManager.default.isWritableFile(atPath: parent),
-              FileManager.default.isWritableFile(atPath: target.path) else {
-            throw UpdateError.notWritable(target.path)
+        let work = newApp.deletingLastPathComponent()
+        do {
+            let target = try originalBundleURL()
+            let fm = FileManager.default
+            if fm.isWritableFile(atPath: target.deletingLastPathComponent().path),
+               fm.isWritableFile(atPath: target.path) {
+                try runAfterExit(swapScript + "; open \"$target\"", target: target, newApp: newApp, work: work)
+            } else {
+                try swapAsAdmin(target: target, newApp: newApp, work: work)
+                try runAfterExit("open \"$target\"", target: target, newApp: newApp, work: work)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: work)   // 失败时不留下临时文件
+            throw error
         }
+    }
+
+    /// 用 $target $new $work 替换应用，失败时还原旧版本
+    private static let swapScript = """
+        if mv "$target" "$work/NetBar-old.app"; then \
+        if mv "$new" "$target"; then xattr -dr com.apple.quarantine "$target" 2>/dev/null; rm -rf "$work"; \
+        else mv "$work/NetBar-old.app" "$target"; fi; fi
+        """
+
+    /// 启动一个独立的后台脚本：等 NetBar 退出后执行 command
+    private static func runAfterExit(_ command: String, target: URL, newApp: URL, work: URL) throws {
         let script = """
         pid="$1"; target="$2"; new="$3"; work="$4"
         while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-        if mv "$target" "$work/NetBar-old.app"; then
-            if mv "$new" "$target"; then
-                xattr -dr com.apple.quarantine "$target" 2>/dev/null
-                rm -rf "$work"
-            else
-                mv "$work/NetBar-old.app" "$target"
-            fi
-        fi
-        open "$target"
+        \(command)
         """
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", script, "netbar-update",
                        String(ProcessInfo.processInfo.processIdentifier),
-                       target.path, newApp.path, newApp.deletingLastPathComponent().path]
+                       target.path, newApp.path, work.path]
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try p.run()
+    }
+
+    /// 通过系统管理员授权框立即替换应用
+    private static func swapAsAdmin(target: URL, newApp: URL, work: URL) throws {
+        func q(_ s: String) -> String {
+            "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        let script = "target=\"$1\"; new=\"$2\"; work=\"$3\"; " + swapScript + "; [ -d \"$target\" ] && [ ! -e \"$new\" ]"
+        var cmd = "\"/bin/sh -c \" & quoted form of \(q(script)) & \" netbar-update\""
+        for arg in [target.path, newApp.path, work.path] {
+            cmd += " & \" \" & quoted form of \(q(arg))"
+        }
+        let prompt = "NetBar 要升级到新版本，需要管理员权限才能替换 \(target.path)。"
+        let source = "do shell script \(cmd) with prompt \(q(prompt)) with administrator privileges"
+        var err: NSDictionary?
+        NSAppleScript(source: source)?.executeAndReturnError(&err)
+        if let err {
+            if (err[NSAppleScript.errorNumber] as? Int) == -128 { throw UpdateError.cancelled }
+            throw UpdateError.notWritable(target.path)
+        }
     }
 
     @discardableResult
