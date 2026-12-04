@@ -26,12 +26,21 @@ struct Screenshots {
 
         // 应用内升级：发现新版本时的卡片 + 展开的设置子菜单（显示当前版本号）
         let update = sampleModel()
-        update.updateVersion = "1.3.0"
+        let v = Updater.currentVersion.split(separator: ".").compactMap { Int($0) }
+        update.updateVersion = v.count >= 2 ? "\(v[0]).\(v[1] + 1).0" : "9.9.0"   // 示例：下一个小版本
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
             save(Hero(model: update, height: 664, showSettings: true).environment(\.colorScheme, scheme),
                  to: "\(out)/update-\(name).png")
         }
+        // IP 详情：纯净度、线路追踪两个标签页并排
+        let (purity, route) = sampleDetail(model)
+        for scheme in [ColorScheme.dark, .light] {
+            let name = scheme == .dark ? "dark" : "light"
+            save(DetailHero(model: model, purity: purity, route: route).environment(\.colorScheme, scheme),
+                 to: "\(out)/detail-\(name).png")
+        }
+
         // 只供检查用：其他防护状态的卡片
         if let review = ProcessInfo.processInfo.environment["NETBAR_REVIEW"] {
             let a = sampleModel(); a.helperInstalled = false
@@ -77,6 +86,44 @@ struct Screenshots {
             HistoryEntry(date: base.addingTimeInterval(-60 * 95), info: us),
         ]
         return m
+    }
+
+    /// 示例详情（文档保留 IP 段，网络名称只是示意）
+    @MainActor
+    static func sampleDetail(_ m: Model) -> (DetailStore, DetailStore) {
+        let ip = m.current!.ip
+        let d = IPDetail(
+            ip: ip, score: 95,
+            flags: [RiskFlag(name: "机房 IP", okName: "非机房", hit: false),
+                    RiskFlag(name: "代理标记", okName: "无代理标记", hit: false),
+                    RiskFlag(name: "VPN", okName: "非 VPN", hit: false),
+                    RiskFlag(name: "广播 IP", okName: "原生 IP", hit: false),
+                    RiskFlag(name: "高风险", okName: "低风险", hit: false)],
+            deductions: [Deduction(reason: "proxycheck.io 风险值 17", points: 5)],
+            networkType: "住宅宽带", risk: 17, devices: 3, cidr: "203.0.113.0/24", rir: "APNIC",
+            asnCountry: "KR", geoCountry: "KR", native: true, reverse: nil, timezone: "Asia/Seoul",
+            sources: ["ip-api.com", "proxycheck.io", "ip2location.io", "ip.guide"], failed: [])
+        let hops: [Hop] = [
+            Hop(ttl: 1, ip: "192.168.1.1", rtt: 1.2), Hop(ttl: 2, ip: "100.64.12.1", rtt: 3.4),
+            Hop(ttl: 3, ip: "100.64.80.9", rtt: 4.1), Hop(ttl: 4, ip: "198.51.100.21", rtt: 6.8),
+            Hop(ttl: 5, ip: "198.51.100.66", rtt: 27.5), Hop(ttl: 6, ip: nil, rtt: nil),
+            Hop(ttl: 7, ip: "192.0.2.14", rtt: 58.2), Hop(ttl: 8, ip: "192.0.2.77", rtt: 61.0),
+            Hop(ttl: 9, ip: "203.0.113.1", rtt: 72.4), Hop(ttl: 10, ip: ip, rtt: 73.9),
+        ]
+        let info: [String: HopInfo] = [
+            "198.51.100.21": HopInfo(country: "中国", countryCode: "CN", city: "上海", isp: "", asNumber: 4809, asName: "CHINATELECOM-CORE-WAN-CN2"),
+            "198.51.100.66": HopInfo(country: "中国", countryCode: "CN", city: "上海", isp: "", asNumber: 4809, asName: "CHINATELECOM-CORE-WAN-CN2"),
+            "192.0.2.14": HopInfo(country: "日本", countryCode: "JP", city: "东京", isp: "", asNumber: 2914, asName: "NTT-DATA-2914"),
+            "192.0.2.77": HopInfo(country: "日本", countryCode: "JP", city: "东京", isp: "", asNumber: 2914, asName: "NTT-DATA-2914"),
+            "203.0.113.1": HopInfo(country: "韩国", countryCode: "KR", city: "首尔", isp: "Example Broadband", asNumber: 64500, asName: "EXAMPLE"),
+            ip: HopInfo(country: "韩国", countryCode: "KR", city: "首尔", isp: "Example Broadband", asNumber: 64500, asName: "EXAMPLE"),
+        ]
+        func store(_ tab: DetailStore.Tab) -> DetailStore {
+            let s = DetailStore()
+            s.ip = ip; s.detail = d; s.hops = hops; s.hopInfo = info; s.traceFinished = true; s.tab = tab
+            return s
+        }
+        return (store(.purity), store(.route))
     }
 
     @MainActor
@@ -182,7 +229,7 @@ private struct Dropdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CardView(model: model, onCopy: { _ in })
+            CardView(model: model, onCopy: { _ in }, onShowDetail: {})
             divider
             if let v = model.updateVersion { row("arrow.down.circle", "升级到 \(v)") }
             if model.blocked { row("checkmark.shield", "恢复放行网络") }
@@ -291,6 +338,44 @@ private struct SettingsMenu: View {
             Text(t)
         }
         .padding(.leading, indent ? 32 : 12).padding(.vertical, 3)
+    }
+}
+
+/// 菜单栏 + 两个并排的详情面板
+private struct DetailHero: View {
+    @ObservedObject var model: Model
+    let purity: DetailStore
+    let route: DetailStore
+    @Environment(\.colorScheme) var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        ZStack(alignment: .top) {
+            LinearGradient(
+                colors: dark
+                    ? [Color(red: 0.10, green: 0.12, blue: 0.28), Color(red: 0.05, green: 0.30, blue: 0.42)]
+                    : [Color(red: 0.62, green: 0.78, blue: 0.98), Color(red: 0.80, green: 0.93, blue: 0.92)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 0) {
+                MenuBar(model: model)
+                HStack(alignment: .top, spacing: 30) {
+                    panel(DetailPage(model: model, detail: purity, onBack: {}))
+                    panel(DetailPage(model: model, detail: route, onBack: {}))
+                }
+                .padding(.top, 6)
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(width: 760, height: 552)
+    }
+
+    private func panel<V: View>(_ v: V) -> some View {
+        v.padding(.bottom, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 13)
+                    .fill(scheme == .dark ? Color(white: 0.17) : Color(white: 0.97))
+                    .shadow(color: .black.opacity(0.35), radius: 18, y: 8))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.12)))
     }
 }
 

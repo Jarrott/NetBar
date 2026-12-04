@@ -16,7 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pendingRefresh: DispatchWorkItem?
     private var requestSeq = 0
 
-    private var cardHost: NSHostingView<CardView>!
+    private var cardHost: NSHostingView<CardContainer>!
+    private let detail = DetailStore()
     private var refreshItem: NSMenuItem!
     private var copyItem: NSMenuItem!
     private var restoreItem: NSMenuItem!
@@ -444,13 +445,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.delegate = self
         m.autoenablesItems = false
 
-        cardHost = NSHostingView(rootView: CardView(
+        cardHost = NSHostingView(rootView: CardContainer(
             model: model,
+            detail: detail,
             onCopy: { [weak self] s in self?.copy(s) },
             onRestore: { [weak self] in self?.restoreNetwork() },
             onInstall: { [weak self] in self?.installHelper(auto: false) },
             onUpdate: { [weak self] in self?.startUpdate() },
-            onOpenRelease: { [weak self] in self?.openReleasePage() }))
+            onOpenRelease: { [weak self] in self?.openReleasePage() },
+            onLayout: { [weak self] in self?.resizeCard() }))
         let cardItem = NSMenuItem()
         cardItem.view = cardHost
         m.addItem(cardItem)
@@ -494,6 +497,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let h = cardHost else { return }
         h.layoutSubtreeIfNeeded()
         h.frame = NSRect(origin: .zero, size: h.fittingSize)
+    }
+
+    /// 菜单关闭后卡片翻回正面（不播放动画），下次打开先看到概览
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === statusItem.menu, detail.showing else { return }
+        detail.animateNextFlip = false
+        detail.showing = false
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

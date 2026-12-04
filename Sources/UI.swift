@@ -71,10 +71,15 @@ enum Fmt {
 
 struct KindBadge: View {
     let kind: NetKind
+    /// 末尾带一个小箭头，提示可以点开详情
+    var showsMore = false
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: kind.symbol).font(.system(size: 10, weight: .bold))
             Text(kind.rawValue).font(.system(size: 12, weight: .bold))
+            if showsMore {
+                Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .heavy)).opacity(0.85)
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
@@ -90,6 +95,8 @@ struct CardView: View {
     var onInstall: () -> Void = {}
     var onUpdate: () -> Void = {}
     var onOpenRelease: () -> Void = {}
+    /// 点类型标签翻到 IP 详情；为 nil 时标签不可点
+    var onShowDetail: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -110,7 +117,7 @@ struct CardView: View {
             if !model.online {
                 StatusBlock(symbol: "wifi.slash", title: "网络未连接", detail: "恢复连接后会自动检测")
             } else if let c = model.current {
-                Header(info: c, refreshing: model.refreshing)
+                Header(info: c, refreshing: model.refreshing, onTapKind: onShowDetail)
                 IPRow(ip: c.ip, onCopy: onCopy)
                 if let e = model.lastError {
                     Label("最近一次检测失败：\(e)", systemImage: "exclamationmark.triangle.fill")
@@ -159,6 +166,7 @@ private struct StatusBlock: View {
 private struct Header: View {
     let info: IPInfo
     let refreshing: Bool
+    var onTapKind: (() -> Void)? = nil
 
     private var subtitle: String {
         var parts: [String] = []
@@ -183,7 +191,13 @@ private struct Header: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 4) {
-                KindBadge(kind: info.kind)
+                if let onTapKind {
+                    Button(action: onTapKind) { KindBadge(kind: info.kind, showsMore: true) }
+                        .buttonStyle(.plain)
+                        .help("查看 IP 详情：纯净度、线路追踪")
+                } else {
+                    KindBadge(kind: info.kind)
+                }
                 if info.isProxy {
                     Text("已标记为代理")
                         .font(.system(size: 9.5, weight: .medium))
