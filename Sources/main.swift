@@ -481,7 +481,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
         it.target = target ?? self
         it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        showImage(it)
         return it
+    }
+
+    /// macOS 27 起系统默认隐藏菜单项图标，需要明确要求显示
+    private func showImage(_ it: NSMenuItem) {
+        if #available(macOS 27.0, *) { it.preferredImageVisibility = .visible }
     }
 
     private func resizeCard() {
@@ -534,6 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sm.addItem(.separator())
         let guardItem = NSMenuItem(title: "安全防护", action: nil, keyEquivalent: "")
         guardItem.image = NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: nil)
+        showImage(guardItem)
         guardItem.submenu = buildGuardMenu()
         sm.addItem(guardItem)
 

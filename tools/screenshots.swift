@@ -184,20 +184,20 @@ private struct Dropdown: View {
         VStack(alignment: .leading, spacing: 0) {
             CardView(model: model, onCopy: { _ in })
             divider
-            if let v = model.updateVersion { row("升级到 \(v)") }
-            if model.blocked { row("恢复放行网络") }
-            row("立即刷新", key: "R")
-            row("复制出口 IP", key: "C")
+            if let v = model.updateVersion { row("arrow.down.circle", "升级到 \(v)") }
+            if model.blocked { row("checkmark.shield", "恢复放行网络") }
+            row("arrow.clockwise", "立即刷新", key: "R")
+            row("doc.on.doc", "复制出口 IP", key: "C")
             divider
-            row("设置", submenu: true, highlighted: settingsOpen)
+            row("gearshape", "设置", submenu: true, highlighted: settingsOpen)
                 // 展开的子菜单开在左侧；靠近屏幕底部时 macOS 会把子菜单整体上移，这里同样上移
                 .overlay(alignment: .bottomLeading) {
                     if settingsOpen {
                         SettingsMenu().fixedSize().offset(x: -198, y: Self.submenuDrop)
                     }
                 }
-            row("检查更新…")
-            row("退出 NetBar", key: "Q")
+            row("arrow.triangle.2.circlepath", "检查更新…")
+            row("power", "退出 NetBar", key: "Q")
         }
         .padding(.bottom, 6)
         .frame(width: 310)
@@ -211,10 +211,11 @@ private struct Dropdown: View {
 
     private var divider: some View { Divider().padding(.vertical, 5).padding(.horizontal, 14) }
 
-    /// 和真实菜单一致：菜单项不显示图标，快捷键用浅色分开显示，子菜单用粗箭头
-    private func row(_ title: String, key: String? = nil, submenu: Bool = false,
+    /// 和真实菜单一致：左侧图标，快捷键用浅色分开显示，子菜单用粗箭头
+    private func row(_ symbol: String, _ title: String, key: String? = nil, submenu: Bool = false,
                      highlighted: Bool = false) -> some View {
         HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 16)
             Text(title)
             Spacer()
             if let key {
@@ -252,7 +253,7 @@ private struct SettingsMenu: View {
             check("IP 地址", false, indent: true)
             divider
             HStack(spacing: 6) {
-                Color.clear.frame(width: 14, height: 1)
+                Image(systemName: "shield.lefthalf.filled").frame(width: 14)
                 Text("安全防护")
                 Spacer()
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
