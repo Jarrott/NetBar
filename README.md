@@ -1,0 +1,50 @@
+# NetBar — Mac 菜单栏网络出口监听
+
+菜单栏常驻显示当前出口 IP 的「国家-线路类型」，例如 `韩国-家宽`、`日本-机房`、`美国-移动`。
+
+## 构建 / 运行
+
+```bash
+./build.sh
+open build/NetBar.app
+```
+
+安装到应用程序：`cp -R build/NetBar.app /Applications/`，然后在菜单「设置 → 开机启动」里勾选。
+
+## 什么时候会刷新
+
+- 定时轮询（默认 30 秒，可选 10 秒 / 30 秒 / 1 分钟 / 5 分钟）——用来发现代理软件里切换节点
+- 网络接口变化（Wi-Fi 切换、网线、VPN/TUN 上线下线）——NWPathMonitor
+- 系统代理 / 全局 IPv4 / DNS 设置变化——SCDynamicStore
+- 菜单「立即刷新」（⌘R）
+
+请求走系统代理，所以开了 Clash / Surge 等代理时显示的是**代理出口**。
+
+## 线路类型怎么判断
+
+| 显示 | 依据 |
+|---|---|
+| 家宽 | ip-api.com 未标记 hosting / mobile，ISP 名称也不像云厂商 |
+| 机房 | ip-api.com `hosting=true`，或 ISP/ASN 名称命中云厂商关键字 |
+| 移动 | ip-api.com `mobile=true` |
+| 未知 | 主接口失败，改用备用接口 ipwho.is（没有类型字段，只能按名称猜机房） |
+
+ip-api.com 免费版限 45 次/分钟，默认间隔远低于这个值。
+
+## 界面
+
+- 菜单栏：`韩国` + 彩色类型标签（家宽绿 / 移动蓝 / 机房橙 / 未知灰），断网、检测失败时显示对应图标
+- 下拉卡片：国旗与地区、类型标签、大号 IP（一键复制）、运营商、ASN、网络接口、检测耗时（绿 / 橙 / 红）、更新时间、最近 5 次 IP 变化（点击复制）
+- 菜单：立即刷新 ⌘R、复制出口 IP ⌘C、设置（刷新间隔、菜单栏显示国旗 / 城市 / IP、IP 变化时通知、开机启动）、退出 ⌘Q
+
+## 代码结构
+
+- `Sources/Lookup.swift`：数据模型、IP 查询、线路类型判断、偏好设置
+- `Sources/UI.swift`：菜单栏彩色徽章、下拉信息卡片（SwiftUI）
+- `Sources/main.swift`：菜单栏入口、网络 / 代理变化监听、定时刷新、菜单
+- `tools/make_icon.swift`：生成应用图标（第一次构建时自动执行，删掉 `build/AppIcon.icns` 会重新生成）
+
+## 调试
+
+- `NETBAR_DEBUG=1 build/NetBar.app/Contents/MacOS/NetBar`：把标题变化打印到终端
+- `NETBAR_SNAPSHOT=<目录>`：把卡片和菜单栏徽章渲染成 PNG（浅色 / 深色各一张）
