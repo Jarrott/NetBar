@@ -46,6 +46,11 @@ enum StatusBadge {
 
 // MARK: - 下拉卡片
 
+enum Fmt {
+    static let hm: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
+    static let hms: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
+}
+
 struct KindBadge: View {
     let kind: NetKind
     var body: some View {
@@ -213,7 +218,7 @@ private struct Details: View {
                 }
             }
             if let d = model.lastUpdate {
-                row("clock", "更新", "\(d.formatted(date: .omitted, time: .standard)) · \(info.source)")
+                row("clock", "更新", "\(Fmt.hms.string(from: d)) · \(info.source)")
             }
         }
     }
@@ -245,10 +250,10 @@ private struct HistoryList: View {
             Text("最近变化").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             ForEach(history) { h in
                 HStack(spacing: 6) {
-                    Text(h.date.formatted(date: .omitted, time: .shortened))
+                    Text(Fmt.hm.string(from: h.date))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        .frame(width: 42, alignment: .leading)
+                        .frame(width: 36, alignment: .leading)
                     Circle().fill(Color(nsColor: h.info.kind.color)).frame(width: 6, height: 6)
                     Text("\(flagEmoji(h.info.countryCode)) \(h.info.country)-\(h.info.kind.rawValue)")
                         .lineLimit(1)

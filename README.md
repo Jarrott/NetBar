@@ -2,6 +2,17 @@
 
 菜单栏常驻显示当前出口 IP 的「国家-线路类型」，例如 `韩国-家宽`、`日本-机房`、`美国-移动`。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+    <img src="docs/screenshot-light.png" width="760" alt="NetBar 菜单栏与下拉信息卡片">
+  </picture>
+</p>
+
+<p align="center"><img src="docs/badges.png" width="720" alt="四种线路类型标签：家宽、移动、机房、未知"></p>
+
+<sub>截图使用示例数据（文档保留 IP 段），会随 GitHub 浅色 / 深色主题自动切换。</sub>
+
 ## 构建 / 运行
 
 ```bash
@@ -43,8 +54,8 @@ ip-api.com 免费版限 45 次/分钟，默认间隔远低于这个值。
 - `Sources/UI.swift`：菜单栏彩色徽章、下拉信息卡片（SwiftUI）
 - `Sources/main.swift`：菜单栏入口、网络 / 代理变化监听、定时刷新、菜单
 - `tools/make_icon.swift`：生成应用图标（第一次构建时自动执行，删掉 `build/AppIcon.icns` 会重新生成）
+- `tools/screenshots.sh`：用示例数据重新生成 `docs/` 下的 README 截图
 
 ## 调试
 
 - `NETBAR_DEBUG=1 build/NetBar.app/Contents/MacOS/NetBar`：把标题变化打印到终端
-- `NETBAR_SNAPSHOT=<目录>`：把卡片和菜单栏徽章渲染成 PNG（浅色 / 深色各一张）

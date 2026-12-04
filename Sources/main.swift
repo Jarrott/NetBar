@@ -143,50 +143,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         updateTitle()
         resizeCard()
-        if let dir = ProcessInfo.processInfo.environment["NETBAR_SNAPSHOT"] { snapshot(to: dir) }
-    }
-
-    /// 调试用：把下拉卡片和菜单栏徽章渲染成 PNG（浅色 + 深色）
-    private func snapshot(to dir: String) {
-        for (name, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
-            let card = CardView(model: model) { _ in }
-                .background(scheme == .dark ? Color(white: 0.17) : Color(white: 0.96))
-                .environment(\.colorScheme, scheme)
-            let r = ImageRenderer(content: card)
-            r.scale = 2
-            if let img = r.nsImage, let tiff = img.tiffRepresentation,
-               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                try? png.write(to: URL(fileURLWithPath: "\(dir)/card-\(name).png"))
-            }
-        }
-        if let b = statusItem.button, let img = b.image {
-            let title = b.title as NSString
-            let font = b.font ?? .systemFont(ofSize: 13)
-            for (name, bg, fg) in [("light", NSColor(white: 0.93, alpha: 1), NSColor.black),
-                                   ("dark", NSColor(white: 0.12, alpha: 1), NSColor.white)] {
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
-                let ts = title.size(withAttributes: attrs)
-                let size = NSSize(width: ts.width + img.size.width + 24, height: 24)
-                let out = NSImage(size: size, flipped: false) { r in
-                    bg.setFill(); r.fill()
-                    title.draw(at: NSPoint(x: 10, y: (24 - ts.height) / 2), withAttributes: attrs)
-                    img.draw(in: NSRect(x: 10 + ts.width, y: (24 - img.size.height) / 2,
-                                        width: img.size.width, height: img.size.height))
-                    return true
-                }
-                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 3),
-                                           pixelsHigh: Int(size.height * 3), bitsPerSample: 8,
-                                           samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                           colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-                rep.size = size
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-                out.draw(in: NSRect(origin: .zero, size: size))
-                NSGraphicsContext.restoreGraphicsState()
-                try? rep.representation(using: .png, properties: [:])?
-                    .write(to: URL(fileURLWithPath: "\(dir)/bar-\(name).png"))
-            }
-        }
     }
 
     private func notifyChange(from old: IPInfo, to new: IPInfo) {
