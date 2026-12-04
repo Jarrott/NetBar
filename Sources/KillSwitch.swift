@@ -9,7 +9,7 @@ enum Guard {
     /// 可勾选的常见地区（国家/地区代码）
     static let presetRegions: [(code: String, name: String)] = [
         ("CN", "中国大陆"), ("HK", "香港"), ("MO", "澳门"), ("TW", "台湾"),
-        ("RU", "俄罗斯"), ("KP", "朝鲜"), ("IR", "伊朗"), ("BY", "白俄罗斯"),
+        ("KP", "朝鲜"), ("MM", "缅甸"), ("RU", "俄罗斯"), ("IR", "伊朗"), ("BY", "白俄罗斯"),
         ("US", "美国"), ("JP", "日本"), ("SG", "新加坡"), ("KR", "韩国"),
     ]
 
@@ -29,8 +29,11 @@ enum Guard {
         get { d.bool(forKey: "guard.unknown") }
         set { d.set(newValue, forKey: "guard.unknown") }
     }
+    /// 默认直接断网的地区：中国大陆、朝鲜、缅甸
+    static let defaultRegions = ["CN", "KP", "MM"]
+
     static var regions: [String] {
-        get { d.stringArray(forKey: "guard.regions") ?? ["CN"] }
+        get { d.stringArray(forKey: "guard.regions") ?? defaultRegions }
         set { d.set(newValue.map { $0.uppercased() }, forKey: "guard.regions") }
     }
 
