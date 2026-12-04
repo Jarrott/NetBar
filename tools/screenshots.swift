@@ -183,42 +183,51 @@ private struct Dropdown: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             CardView(model: model, onCopy: { _ in })
-            Divider().padding(.vertical, 5).padding(.horizontal, 10)
-            if let v = model.updateVersion { row("arrow.down.circle", "升级到 \(v)", "") }
-            if model.blocked { row("checkmark.shield", "恢复放行网络", "") }
-            row("arrow.clockwise", "立即刷新", "⌘R")
-            row("doc.on.doc", "复制出口 IP", "⌘C")
-            Divider().padding(.vertical, 5).padding(.horizontal, 10)
-            row("gearshape", "设置", "›", highlighted: settingsOpen)
+            divider
+            if let v = model.updateVersion { row("升级到 \(v)") }
+            if model.blocked { row("恢复放行网络") }
+            row("立即刷新", key: "R")
+            row("复制出口 IP", key: "C")
+            divider
+            row("设置", submenu: true, highlighted: settingsOpen)
                 // 展开的子菜单开在左侧；靠近屏幕底部时 macOS 会把子菜单整体上移，这里同样上移
                 .overlay(alignment: .bottomLeading) {
                     if settingsOpen {
                         SettingsMenu().fixedSize().offset(x: -198, y: Self.submenuDrop)
                     }
                 }
-            row("arrow.triangle.2.circlepath", "检查更新…", "")
-            row("power", "退出 NetBar", "⌘Q")
+            row("检查更新…")
+            row("退出 NetBar", key: "Q")
         }
         .padding(.bottom, 6)
         .frame(width: 310)
         .background(
-            RoundedRectangle(cornerRadius: 11)
+            RoundedRectangle(cornerRadius: 13)
                 .fill(scheme == .dark ? Color(white: 0.17) : Color(white: 0.97))
                 .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
         )
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.12)))
     }
 
-    private func row(_ symbol: String, _ title: String, _ key: String, highlighted: Bool = false) -> some View {
+    private var divider: some View { Divider().padding(.vertical, 5).padding(.horizontal, 14) }
+
+    /// 和真实菜单一致：菜单项不显示图标，快捷键用浅色分开显示，子菜单用粗箭头
+    private func row(_ title: String, key: String? = nil, submenu: Bool = false,
+                     highlighted: Bool = false) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: symbol).frame(width: 16)
             Text(title)
             Spacer()
-            Text(key).foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+            if let key {
+                HStack(spacing: 3) { Text("⌘"); Text(key) }
+                    .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+            }
+            if submenu {
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+            }
         }
         .font(.system(size: 13))
         .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(RoundedRectangle(cornerRadius: 5).fill(highlighted ? Color.accentColor : .clear))
         .padding(.horizontal, 6)
@@ -243,10 +252,10 @@ private struct SettingsMenu: View {
             check("IP 地址", false, indent: true)
             divider
             HStack(spacing: 6) {
-                Image(systemName: "shield.lefthalf.filled").frame(width: 14)
+                Color.clear.frame(width: 14, height: 1)
                 Text("安全防护")
                 Spacer()
-                Text("›").foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
             }
             .padding(.leading, 12).padding(.trailing, 14).padding(.vertical, 3)
             divider
