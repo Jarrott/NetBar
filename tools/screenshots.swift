@@ -20,8 +20,16 @@ struct Screenshots {
         let blocked = blockedModel()
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: blocked, height: 676).environment(\.colorScheme, scheme),
+            save(Hero(model: blocked, height: 690).environment(\.colorScheme, scheme),
                  to: "\(out)/killswitch-\(name).png")
+        }
+        // 只供检查用：其他防护状态的卡片
+        if let review = ProcessInfo.processInfo.environment["NETBAR_REVIEW"] {
+            let a = sampleModel(); a.helperInstalled = false
+            save(CardView(model: a, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/not-installed.png")
+            let b = sampleModel(); b.guardEnabled = false
+            save(CardView(model: b, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
+                 to: "\(review)/disabled.png")
         }
         print("screenshots written to \(out)")
     }
@@ -46,6 +54,9 @@ struct Screenshots {
         m.lastUpdate = base
         m.interfaceDesc = "Wi-Fi + VPN/其他（en0, utun4）"
         m.localAddresses = [LocalAddress(iface: "en0", address: "192.168.1.23", isIPv6: false)]
+        m.helperInstalled = true
+        m.guardEnabled = true
+        m.guardSummary = "机房 IP · 中国大陆、朝鲜、缅甸"
         m.history = [
             HistoryEntry(date: base.addingTimeInterval(-60 * 3), info: kr),
             HistoryEntry(date: base.addingTimeInterval(-60 * 41), info: jp),
@@ -85,7 +96,7 @@ struct Screenshots {
 
 private struct Hero: View {
     @ObservedObject var model: Model
-    var height: CGFloat = 500
+    var height: CGFloat = 526
     @Environment(\.colorScheme) var scheme
     var dark: Bool { scheme == .dark }
 

@@ -18,6 +18,8 @@ final class Model: ObservableObject {
 
     // 安全防护
     @Published var helperInstalled = false
+    @Published var guardEnabled = true
+    @Published var guardSummary = ""
     @Published var blocked = false
     @Published var blockReason: String?
     @Published var blockedAt: Date?
@@ -105,10 +107,11 @@ struct CardView: View {
                         .foregroundStyle(.orange)
                         .lineLimit(2)
                 }
-                Details(info: c, model: model, onCopy: onCopy)
+                Details(info: c, model: model, onCopy: onCopy, onInstall: onInstall)
             } else if let e = model.lastError {
                 StatusBlock(symbol: "exclamationmark.triangle", title: "无法获取出口信息", detail: e)
                 LocalList(addresses: model.localAddresses, onCopy: onCopy)
+                GuardStatus(model: model, onInstall: onInstall)
             } else {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -224,6 +227,7 @@ private struct Details: View {
     let info: IPInfo
     @ObservedObject var model: Model
     var onCopy: (String) -> Void
+    var onInstall: () -> Void
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
@@ -247,6 +251,20 @@ private struct Details: View {
                         Text("\(ms) ms").monospacedDigit()
                     }
                     .font(.system(size: 12))
+                }
+            }
+            GridRow {
+                icon("shield.lefthalf.filled")
+                label("防护")
+                GuardStatus(model: model, onInstall: onInstall, showSummary: false)
+            }
+            if model.guardEnabled && !model.guardSummary.isEmpty {
+                GridRow(alignment: .firstTextBaseline) {
+                    icon("bolt.shield")
+                    label("触发")
+                    Text(model.guardSummary)
+                        .font(.system(size: 12))
+                        .lineLimit(2)
                 }
             }
             if let d = model.lastUpdate {
@@ -415,5 +433,51 @@ private struct WarningBanner: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.12)))
+    }
+}
+
+// MARK: - 防护状态
+
+struct GuardStatus: View {
+    @ObservedObject var model: Model
+    var onInstall: () -> Void
+    var showSummary = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Circle().fill(color).frame(width: 7, height: 7)
+                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+                if !model.helperInstalled && model.guardEnabled {
+                    Button(action: onInstall) {
+                        Text("安装")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.orange.opacity(0.18)))
+                            .foregroundStyle(Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if showSummary && model.guardEnabled && !model.guardSummary.isEmpty {
+                Text("触发：\(model.guardSummary)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var title: String {
+        if model.blocked { return "已断网" }
+        if !model.guardEnabled { return "自动断网已关闭" }
+        return model.helperInstalled ? "断网组件已就绪" : "断网组件未安装"
+    }
+
+    private var color: Color {
+        if model.blocked { return Color(nsColor: .systemRed) }
+        if !model.guardEnabled { return .secondary }
+        return model.helperInstalled ? Color(nsColor: .systemGreen) : .orange
     }
 }

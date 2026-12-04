@@ -32,6 +32,25 @@ enum Guard {
     /// 默认直接断网的地区：中国大陆、朝鲜、缅甸
     static let defaultRegions = ["CN", "KP", "MM"]
 
+    /// 用户取消过自动安装或主动卸载过组件：之后启动时不再自动弹密码框
+    static var installDeclined: Bool {
+        get { d.bool(forKey: "guard.installDeclined") }
+        set { d.set(newValue, forKey: "guard.installDeclined") }
+    }
+
+    /// 卡片上显示的触发条件摘要，例如「机房 IP · 中国大陆、朝鲜、缅甸」
+    static var summary: String {
+        var parts: [String] = []
+        if blockHosting { parts.append("机房 IP") }
+        if blockProxyFlag { parts.append("代理标记") }
+        if blockUnknown { parts.append("未知类型") }
+        let names = regions.map { code in
+            presetRegions.first { $0.code == code }?.name ?? Lookup.countryName(code: code, fallback: code)
+        }
+        if !names.isEmpty { parts.append(names.joined(separator: "、")) }
+        return parts.isEmpty ? "未设置触发条件" : parts.joined(separator: " · ")
+    }
+
     static var regions: [String] {
         get { d.stringArray(forKey: "guard.regions") ?? defaultRegions }
         set { d.set(newValue.map { $0.uppercased() }, forKey: "guard.regions") }
@@ -82,6 +101,16 @@ enum KillSwitch {
     }
 
     static func block() -> Bool { runHelper("block") == "blocked" }
+
+    static var bundledHelper: String? { Bundle.main.path(forResource: "netbar-pf", ofType: "sh") }
+
+    /// 已安装的助手是否和当前 App 自带的版本一致（App 更新后需要重新安装）
+    static func helperUpToDate() -> Bool {
+        guard let b = bundledHelper,
+              let installed = FileManager.default.contents(atPath: helperPath),
+              let bundled = FileManager.default.contents(atPath: b) else { return false }
+        return installed == bundled
+    }
     static func unblock() -> Bool { runHelper("unblock") == "open" }
 
     /// 弹出系统管理员授权框，安装或卸载断网组件
@@ -94,7 +123,10 @@ enum KillSwitch {
         }
         var cmd = "\"/bin/sh \" & quoted form of \(q(script))"
         cmd += install ? " & \" install \" & quoted form of \(q(NSUserName()))" : " & \" uninstall\""
-        let source = "do shell script \(cmd) with administrator privileges"
+        let prompt = install
+            ? "NetBar 要安装断网组件：出口 IP 命中危险条件时自动断开本机网络。只需授权这一次。"
+            : "NetBar 要卸载断网组件。"
+        let source = "do shell script \(cmd) with prompt \(q(prompt)) with administrator privileges"
         var err: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&err)
         if let err {

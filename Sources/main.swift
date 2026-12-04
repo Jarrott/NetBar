@@ -49,11 +49,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.updateTitle()
                 self.resizeCard()
             }
+            self.syncGuard()
             self.startPathMonitor()
             self.startProxyWatcher()
             self.restartTimer()
             self.refresh()
+
+            // 打开软件时自动安装（或更新）断网组件；用户取消过就不再自动弹出
+            let needsInstall = st == .notInstalled || !KillSwitch.helperUpToDate()
+            if Guard.enabled && needsInstall && !Guard.installDeclined && KillSwitch.bundledHelper != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.installHelper(auto: true) }
+            }
         }
+    }
+
+    /// 把防护设置同步到卡片
+    private func syncGuard() {
+        model.guardEnabled = Guard.enabled
+        model.guardSummary = Guard.summary
+        resizeCard()
     }
 
     nonisolated static func background<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T {
@@ -265,16 +279,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engageBlock(reason: "手动断网", info: model.current)
     }
 
-    @objc private func installHelper() {
+    @objc private func installHelperFromMenu() { installHelper(auto: false) }
+
+    private func installHelper(auto: Bool) {
         NSApp.activate(ignoringOtherApps: true)
         if let err = KillSwitch.runInstaller(install: true) {
-            if err != "已取消" { alert("安装断网组件失败", err) }
+            if err == "已取消" {
+                if auto { Guard.installDeclined = true }
+            } else {
+                alert("安装断网组件失败", err)
+            }
         } else {
+            Guard.installDeclined = false
             model.helperInstalled = KillSwitch.status() != .notInstalled
             model.guardWarning = nil
-            if !model.helperInstalled { alert("安装断网组件失败", "安装完成但无法调用，请检查 /etc/sudoers.d/local.netbar。") }
+            if model.helperInstalled {
+                notify("🛡️ 断网组件已就绪", "出口命中危险条件时会自动断网：\(Guard.summary)")
+            } else {
+                alert("安装断网组件失败", "安装完成但无法调用，请检查 /etc/sudoers.d/local.netbar。")
+            }
             refresh()
         }
+        resizeCard()
     }
 
     @objc private func uninstallHelper() {
@@ -285,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         model.helperInstalled = false
         model.blocked = false
+        Guard.installDeclined = true   // 主动卸载后，启动时不再自动安装
         updateTitle()
         refresh()
     }
@@ -346,7 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model: model,
             onCopy: { [weak self] s in self?.copy(s) },
             onRestore: { [weak self] in self?.restoreNetwork() },
-            onInstall: { [weak self] in self?.installHelper() }))
+            onInstall: { [weak self] in self?.installHelper(auto: false) }))
         let cardItem = NSMenuItem()
         cardItem.view = cardHost
         m.addItem(cardItem)
@@ -503,7 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if model.helperInstalled {
             gm.addItem(item("卸载断网组件…", "trash", #selector(uninstallHelper)))
         } else {
-            gm.addItem(item("安装断网组件…", "lock.shield", #selector(installHelper)))
+            gm.addItem(item("安装断网组件…", "lock.shield", #selector(installHelperFromMenu)))
         }
         return gm
     }
@@ -517,7 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         default: return
         }
         if let c = model.current { checkGuard(c) }
-        resizeCard()
+        syncGuard()
     }
 
     @objc private func toggleRegion(_ sender: NSMenuItem) {
@@ -526,7 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let i = r.firstIndex(of: code) { r.remove(at: i) } else { r.append(code) }
         Guard.regions = r
         if let c = model.current { checkGuard(c) }
-        resizeCard()
+        syncGuard()
     }
 
     @objc private func editRegions() {
@@ -548,7 +575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for c in codes where !unique.contains(c) { unique.append(c) }
         Guard.regions = unique
         if let c = model.current { checkGuard(c) }
-        resizeCard()
+        syncGuard()
     }
 
     // MARK: 菜单动作
