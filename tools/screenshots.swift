@@ -16,6 +16,13 @@ struct Screenshots {
             save(Hero(model: model).environment(\.colorScheme, scheme), to: "\(out)/screenshot-\(name).png")
         }
         save(BadgeStrip(), to: "\(out)/badges.png")
+
+        let blocked = blockedModel()
+        for scheme in [ColorScheme.dark, .light] {
+            let name = scheme == .dark ? "dark" : "light"
+            save(Hero(model: blocked, height: 676).environment(\.colorScheme, scheme),
+                 to: "\(out)/killswitch-\(name).png")
+        }
         print("screenshots written to \(out)")
     }
 
@@ -38,11 +45,27 @@ struct Screenshots {
         m.latencyMs = 186
         m.lastUpdate = base
         m.interfaceDesc = "Wi-Fi + VPN/其他（en0, utun4）"
+        m.localAddresses = [LocalAddress(iface: "en0", address: "192.168.1.23", isIPv6: false)]
         m.history = [
             HistoryEntry(date: base.addingTimeInterval(-60 * 3), info: kr),
             HistoryEntry(date: base.addingTimeInterval(-60 * 41), info: jp),
             HistoryEntry(date: base.addingTimeInterval(-60 * 95), info: us),
         ]
+        return m
+    }
+
+    @MainActor
+    static func blockedModel() -> Model {
+        let m = sampleModel()
+        let jp = m.history[1].info
+        m.current = jp
+        m.history.insert(HistoryEntry(date: m.lastUpdate!.addingTimeInterval(-2), info: jp), at: 0)
+        m.history = Array(m.history.prefix(3))
+        m.blocked = true
+        m.blockReason = "机房 IP（\(jp.isp)）"
+        m.blockedIP = jp.ip
+        m.blockedAt = m.lastUpdate
+        m.helperInstalled = true
         return m
     }
 
@@ -62,6 +85,7 @@ struct Screenshots {
 
 private struct Hero: View {
     @ObservedObject var model: Model
+    var height: CGFloat = 500
     @Environment(\.colorScheme) var scheme
     var dark: Bool { scheme == .dark }
 
@@ -83,7 +107,7 @@ private struct Hero: View {
                 Spacer(minLength: 0)
             }
         }
-        .frame(width: 760, height: 472)
+        .frame(width: 760, height: height)
     }
 }
 
@@ -101,8 +125,10 @@ private struct MenuBar: View {
             Text("显示")
             Spacer()
             HStack(spacing: 4) {
-                Text("韩国")
-                if let k = model.current?.kind {
+                Text(model.current?.country ?? "")
+                if model.blocked {
+                    Image(nsImage: StatusBadge.image(text: "已断网", color: .systemRed))
+                } else if let k = model.current?.kind {
                     Image(nsImage: StatusBadge.image(text: k.rawValue, color: k.color))
                 }
             }
@@ -127,8 +153,9 @@ private struct Dropdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CardView(model: model) { _ in }
+            CardView(model: model, onCopy: { _ in })
             Divider().padding(.vertical, 5).padding(.horizontal, 10)
+            if model.blocked { row("checkmark.shield", "恢复放行网络", "") }
             row("arrow.clockwise", "立即刷新", "⌘R")
             row("doc.on.doc", "复制出口 IP", "⌘C")
             Divider().padding(.vertical, 5).padding(.horizontal, 10)

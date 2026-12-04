@@ -26,6 +26,7 @@ done
 lipo -create build/obj/NetBar-arm64 build/obj/NetBar-x86_64 -output "$APP/Contents/MacOS/NetBar"
 
 cp Info.plist "$APP/Contents/Info.plist"
+install -m 755 Resources/netbar-pf.sh Resources/install-helper.sh "$APP/Contents/Resources/"
 codesign --force --sign - "$APP"
 
 ZIP="build/NetBar-$VERSION.zip"

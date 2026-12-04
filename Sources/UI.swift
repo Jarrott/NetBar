@@ -14,6 +14,16 @@ final class Model: ObservableObject {
     @Published var refreshing = false
     @Published var online = true
     @Published var interfaceDesc = "—"
+    @Published var localAddresses: [LocalAddress] = []
+
+    // 安全防护
+    @Published var helperInstalled = false
+    @Published var blocked = false
+    @Published var blockReason: String?
+    @Published var blockedAt: Date?
+    @Published var blockedIP: String?
+    @Published var guardWarning: String?
+    @Published var allowedReason: String?
 }
 
 // MARK: - 菜单栏徽章
@@ -68,9 +78,22 @@ struct KindBadge: View {
 struct CardView: View {
     @ObservedObject var model: Model
     var onCopy: (String) -> Void
+    var onRestore: () -> Void = {}
+    var onInstall: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if model.blocked {
+                BlockedBanner(model: model, onRestore: onRestore)
+            } else if let w = model.guardWarning {
+                WarningBanner(text: w, showInstall: !model.helperInstalled, onInstall: onInstall)
+            } else if let a = model.allowedReason {
+                Label(a, systemImage: "checkmark.shield")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if !model.online {
                 StatusBlock(symbol: "wifi.slash", title: "网络未连接", detail: "恢复连接后会自动检测")
             } else if let c = model.current {
@@ -82,9 +105,10 @@ struct CardView: View {
                         .foregroundStyle(.orange)
                         .lineLimit(2)
                 }
-                Details(info: c, model: model)
+                Details(info: c, model: model, onCopy: onCopy)
             } else if let e = model.lastError {
                 StatusBlock(symbol: "exclamationmark.triangle", title: "无法获取出口信息", detail: e)
+                LocalList(addresses: model.localAddresses, onCopy: onCopy)
             } else {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -199,6 +223,7 @@ private struct IPRow: View {
 private struct Details: View {
     let info: IPInfo
     @ObservedObject var model: Model
+    var onCopy: (String) -> Void
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
@@ -206,6 +231,13 @@ private struct Details: View {
             if !info.org.isEmpty && info.org != info.isp { row("person.2", "组织", info.org) }
             if !info.asn.isEmpty { row("number", "ASN", info.asn) }
             row("network", "接口", model.interfaceDesc)
+            ForEach(Array(model.localAddresses.enumerated()), id: \.element.id) { i, a in
+                GridRow {
+                    icon(i == 0 ? "house" : "")
+                    label(i == 0 ? "内网" : "")
+                    LocalValue(address: a, onCopy: onCopy)
+                }
+            }
             if let ms = model.latencyMs {
                 GridRow {
                     icon("gauge.with.needle")
@@ -226,8 +258,13 @@ private struct Details: View {
     private func latencyColor(_ ms: Int) -> Color {
         ms < 400 ? .green : (ms < 1000 ? .orange : .red)
     }
+    @ViewBuilder
     private func icon(_ s: String) -> some View {
-        Image(systemName: s).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+        if s.isEmpty {
+            Color.clear.frame(width: 16, height: 1)
+        } else {
+            Image(systemName: s).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+        }
     }
     private func label(_ s: String) -> some View {
         Text(s).font(.system(size: 12)).foregroundStyle(.secondary)
@@ -271,5 +308,112 @@ private struct HistoryList: View {
             }
         }
         .padding(.top, 2)
+    }
+}
+
+// MARK: - 内网 IP
+
+private struct LocalValue: View {
+    let address: LocalAddress
+    var onCopy: (String) -> Void
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(address.address)
+                .font(.system(size: 12, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(address.iface).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { onCopy(address.address) }
+        .help("点击复制")
+    }
+}
+
+private struct LocalList: View {
+    let addresses: [LocalAddress]
+    var onCopy: (String) -> Void
+    var body: some View {
+        if !addresses.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("内网 IP").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                ForEach(addresses) { LocalValue(address: $0, onCopy: onCopy) }
+            }
+        }
+    }
+}
+
+// MARK: - 安全防护横幅
+
+private struct BlockedBanner: View {
+    @ObservedObject var model: Model
+    var onRestore: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "xmark.shield.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("已断开出口网络").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                    if let r = model.blockReason {
+                        Text(r).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.9))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    let meta = [model.blockedIP, model.blockedAt.map { Fmt.hms.string(from: $0) }]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    if !meta.isEmpty {
+                        Text(meta).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+            }
+            Button(action: onRestore) {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.shield.fill")
+                    Text("恢复放行网络")
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(nsColor: .systemRed))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(.white))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text("局域网和本机回环仍可访问，其他出站连接都已拦截。")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.75))
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .systemRed)))
+    }
+}
+
+private struct WarningBanner: View {
+    let text: String
+    let showInstall: Bool
+    var onInstall: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(text, systemImage: "exclamationmark.shield.fill")
+                .font(.system(size: 11.5, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            if showInstall {
+                Button(action: onInstall) {
+                    Text("安装断网组件…")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.orange.opacity(0.2)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .foregroundStyle(Color.orange)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.12)))
     }
 }

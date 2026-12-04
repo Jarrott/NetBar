@@ -1,0 +1,143 @@
+// 安全防护：危险出口时通过 pf 断开本机出站网络，手动恢复放行
+import Cocoa
+
+// MARK: - 防护设置
+
+enum Guard {
+    static let d = UserDefaults.standard
+
+    /// 可勾选的常见地区（国家/地区代码）
+    static let presetRegions: [(code: String, name: String)] = [
+        ("CN", "中国大陆"), ("HK", "香港"), ("MO", "澳门"), ("TW", "台湾"),
+        ("RU", "俄罗斯"), ("KP", "朝鲜"), ("IR", "伊朗"), ("BY", "白俄罗斯"),
+        ("US", "美国"), ("JP", "日本"), ("SG", "新加坡"), ("KR", "韩国"),
+    ]
+
+    static var enabled: Bool {
+        get { d.object(forKey: "guard.enabled") as? Bool ?? true }
+        set { d.set(newValue, forKey: "guard.enabled") }
+    }
+    static var blockHosting: Bool {
+        get { d.object(forKey: "guard.hosting") as? Bool ?? true }
+        set { d.set(newValue, forKey: "guard.hosting") }
+    }
+    static var blockProxyFlag: Bool {
+        get { d.bool(forKey: "guard.proxyFlag") }
+        set { d.set(newValue, forKey: "guard.proxyFlag") }
+    }
+    static var blockUnknown: Bool {
+        get { d.bool(forKey: "guard.unknown") }
+        set { d.set(newValue, forKey: "guard.unknown") }
+    }
+    static var regions: [String] {
+        get { d.stringArray(forKey: "guard.regions") ?? ["CN"] }
+        set { d.set(newValue.map { $0.uppercased() }, forKey: "guard.regions") }
+    }
+
+    /// 返回断网原因；安全则返回 nil
+    static func dangerReason(_ info: IPInfo) -> String? {
+        guard enabled else { return nil }
+        if !info.countryCode.isEmpty, regions.contains(info.countryCode.uppercased()) {
+            return "危险地区：\(info.country)"
+        }
+        if blockHosting && info.kind == .hosting { return "机房 IP（\(info.isp)）" }
+        if blockProxyFlag && info.isProxy { return "被标记为代理 / VPN 的 IP" }
+        if blockUnknown && info.kind == .unknown { return "类型未知的 IP" }
+        return nil
+    }
+}
+
+// MARK: - 断网组件（root 助手 + sudoers 规则）
+
+enum KillSwitch {
+    static let helperPath = "/Library/PrivilegedHelperTools/local.netbar.pf"
+
+    enum State { case blocked, open, notInstalled }
+
+    /// 通过 sudo -n 调用助手，不会弹密码框；未安装时返回 nil
+    private static func runHelper(_ arg: String) -> String? {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        p.arguments = ["-n", helperPath, arg]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = Pipe()
+        do { try p.run() } catch { return nil }
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return nil }
+        let s = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func status() -> State {
+        switch runHelper("status") {
+        case "blocked": return .blocked
+        case "open": return .open
+        default: return .notInstalled
+        }
+    }
+
+    static func block() -> Bool { runHelper("block") == "blocked" }
+    static func unblock() -> Bool { runHelper("unblock") == "open" }
+
+    /// 弹出系统管理员授权框，安装或卸载断网组件
+    static func runInstaller(install: Bool) -> String? {
+        guard let script = Bundle.main.path(forResource: "install-helper", ofType: "sh") else {
+            return "找不到安装脚本，请使用 build.sh 打包的 NetBar.app"
+        }
+        func q(_ s: String) -> String {
+            "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        var cmd = "\"/bin/sh \" & quoted form of \(q(script))"
+        cmd += install ? " & \" install \" & quoted form of \(q(NSUserName()))" : " & \" uninstall\""
+        let source = "do shell script \(cmd) with administrator privileges"
+        var err: NSDictionary?
+        NSAppleScript(source: source)?.executeAndReturnError(&err)
+        if let err {
+            if (err[NSAppleScript.errorNumber] as? Int) == -128 { return "已取消" }
+            return err[NSAppleScript.errorMessage] as? String ?? "未知错误"
+        }
+        return nil
+    }
+}
+
+// MARK: - 内网 IP
+
+struct LocalAddress: Identifiable, Equatable {
+    var id: String { iface + address }
+    let iface: String
+    let address: String
+    let isIPv6: Bool
+}
+
+enum LocalNet {
+    /// 物理 / 常见网卡上的内网地址（跳过回环、链路本地、VPN 隧道的虚拟地址）
+    static func addresses() -> [LocalAddress] {
+        var result: [LocalAddress] = []
+        var ifap: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifap) == 0, let first = ifap else { return [] }
+        defer { freeifaddrs(ifap) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = ptr.pointee
+            let flags = Int32(ifa.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0, (flags & IFF_LOOPBACK) == 0,
+                  let addr = ifa.ifa_addr else { continue }
+            let name = String(cString: ifa.ifa_name)
+            guard name.hasPrefix("en") || name.hasPrefix("bridge") || name.hasPrefix("pdp_ip") else { continue }
+            let family = addr.pointee.sa_family
+            guard family == UInt8(AF_INET) || family == UInt8(AF_INET6) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            var s = String(cString: host)
+            if let pct = s.firstIndex(of: "%") { s = String(s[..<pct]) }
+            let v6 = family == UInt8(AF_INET6)
+            if v6 && (s.lowercased().hasPrefix("fe80") || !(s.lowercased().hasPrefix("fd") || s.lowercased().hasPrefix("fc"))) {
+                continue   // IPv6 只显示局域网 ULA 地址（fd/fc 开头），公网 IPv6 不算内网
+            }
+            result.append(LocalAddress(iface: name, address: s, isIPv6: v6))
+        }
+        return result.sorted { ($0.isIPv6 ? 1 : 0, $0.iface) < ($1.isIPv6 ? 1 : 0, $1.iface) }
+    }
+}

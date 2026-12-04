@@ -19,7 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cardHost: NSHostingView<CardView>!
     private var refreshItem: NSMenuItem!
     private var copyItem: NSMenuItem!
+    private var restoreItem: NSMenuItem!
     private var settingsMenu = NSMenu()
+
+    /// 用户手动放行的出口 IP：在 IP 变化之前不再因为它断网
+    private var allowedIP: String?
+    /// 已经提醒过「未安装断网组件」的 IP，避免每次轮询都弹通知
+    private var warnedIP: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -30,11 +36,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         buildMenu()
         updateTitle()
+        model.localAddresses = LocalNet.addresses()
 
-        startPathMonitor()
-        startProxyWatcher()
-        restartTimer()
-        refresh()
+        // 上次退出时如果还处于断网状态，pf 规则仍然生效，这里同步回来
+        Task { @MainActor in
+            let st = await Self.background { KillSwitch.status() }
+            self.model.helperInstalled = st != .notInstalled
+            if st == .blocked {
+                self.model.blocked = true
+                self.model.blockReason = "上次运行时已断网"
+                self.model.blockedAt = Date()
+                self.updateTitle()
+                self.resizeCard()
+            }
+            self.startPathMonitor()
+            self.startProxyWatcher()
+            self.restartTimer()
+            self.refresh()
+        }
+    }
+
+    nonisolated static func background<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: .userInitiated) { f() }.value
     }
 
     // MARK: 监听
@@ -62,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             + (names.isEmpty ? "" : "（\(names.joined(separator: ", "))）")
         let changed = ok != model.online
         model.online = ok
+        model.localAddresses = LocalNet.addresses()
         if !ok {
             updateTitle()
         } else if changed || model.current != nil {
@@ -109,6 +133,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: 刷新
 
     @objc private func refresh() {
+        model.localAddresses = LocalNet.addresses()
+        if model.blocked {
+            // 断网期间出口请求本来就发不出去，只确认防火墙规则是否还在（例如重启后会失效）
+            Task { @MainActor in
+                if await Self.background({ KillSwitch.status() }) == .open {
+                    self.model.blocked = false
+                    self.updateTitle()
+                    self.refresh()
+                }
+            }
+            return
+        }
         guard model.online else { updateTitle(); return }
         requestSeq += 1
         let seq = requestSeq
@@ -138,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if model.history.count > 15 { model.history.removeLast() }
                 if let old, Prefs.notifyOnChange { notifyChange(from: old, to: info) }
             }
+            checkGuard(info)
         case .failure(let err):
             model.lastError = err.localizedDescription
         }
@@ -146,13 +183,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func notifyChange(from old: IPInfo, to new: IPInfo) {
-        // 不依赖通知权限：用 osascript 弹系统通知
-        let msg = "\(old.country)-\(old.kind.rawValue) → \(new.country)-\(new.kind.rawValue)  \(new.ip)"
-            .replacingOccurrences(of: "\"", with: "'")
+        notify("出口 IP 已变化",
+               "\(old.country)-\(old.kind.rawValue) → \(new.country)-\(new.kind.rawValue)  \(new.ip)")
+    }
+
+    /// 不依赖通知权限：用 osascript 弹系统通知
+    private func notify(_ title: String, _ body: String) {
+        func esc(_ s: String) -> String { s.replacingOccurrences(of: "\"", with: "'") }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", "display notification \"\(msg)\" with title \"出口 IP 已变化\""]
+        p.arguments = ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""]
         try? p.run()
+    }
+
+    // MARK: 安全防护
+
+    private func checkGuard(_ info: IPInfo) {
+        if allowedIP != nil && allowedIP != info.ip {
+            allowedIP = nil
+            model.allowedReason = nil
+        }
+        guard let reason = Guard.dangerReason(info) else {
+            model.guardWarning = nil
+            return
+        }
+        if info.ip == allowedIP { return }   // 用户已手动放行这个 IP
+        debugLog("[guard] 危险出口：\(reason) helperInstalled=\(model.helperInstalled)")
+        engageBlock(reason: reason, info: info)
+    }
+
+    private func engageBlock(reason: String, info: IPInfo?) {
+        guard !model.blocked else { return }
+        guard model.helperInstalled else {
+            model.guardWarning = "检测到危险出口：\(reason)，但还没有安装断网组件，无法自动断网。"
+            if warnedIP != info?.ip {
+                warnedIP = info?.ip
+                notify("⚠️ 检测到危险出口", "\(reason)。安装断网组件后才能自动断网。")
+            }
+            resizeCard()
+            return
+        }
+        Task { @MainActor in
+            let ok = await Self.background { KillSwitch.block() }
+            if ok {
+                self.model.blocked = true
+                self.model.blockReason = reason
+                self.model.blockedAt = Date()
+                self.model.blockedIP = info?.ip
+                self.model.guardWarning = nil
+                self.model.allowedReason = nil
+                self.notify("⛔️ 已断开出口网络", "\(reason)  \(info?.ip ?? "")。在 NetBar 里点「恢复放行网络」可以恢复。")
+            } else {
+                self.model.guardWarning = "检测到危险出口：\(reason)，但断网失败。请尝试重新安装断网组件。"
+                self.model.helperInstalled = KillSwitch.status() != .notInstalled
+            }
+            self.updateTitle()
+            self.resizeCard()
+        }
+    }
+
+    @objc private func restoreNetwork() {
+        Task { @MainActor in
+            let ok = await Self.background { KillSwitch.unblock() }
+            guard ok else {
+                self.alert("恢复放行失败", "无法调用断网组件。可以在「设置 → 安全防护」里卸载后重新安装。")
+                return
+            }
+            self.allowedIP = self.model.blockedIP
+            self.model.allowedReason = self.model.blockReason.map { "已手动放行当前出口（\($0)）。出口 IP 变化后会重新检查。" }
+            self.model.blocked = false
+            self.model.blockReason = nil
+            self.model.blockedAt = nil
+            self.model.blockedIP = nil
+            self.updateTitle()
+            self.resizeCard()
+            self.scheduleRefresh(after: 1.0)
+        }
+    }
+
+    @objc private func manualBlock() {
+        engageBlock(reason: "手动断网", info: model.current)
+    }
+
+    @objc private func installHelper() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let err = KillSwitch.runInstaller(install: true) {
+            if err != "已取消" { alert("安装断网组件失败", err) }
+        } else {
+            model.helperInstalled = KillSwitch.status() != .notInstalled
+            model.guardWarning = nil
+            if !model.helperInstalled { alert("安装断网组件失败", "安装完成但无法调用，请检查 /etc/sudoers.d/local.netbar。") }
+            refresh()
+        }
+    }
+
+    @objc private func uninstallHelper() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let err = KillSwitch.runInstaller(install: false) {
+            if err != "已取消" { alert("卸载断网组件失败", err) }
+            return
+        }
+        model.helperInstalled = false
+        model.blocked = false
+        updateTitle()
+        refresh()
+    }
+
+    private func alert(_ title: String, _ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.runModal()
     }
 
     // MARK: 菜单栏标题
@@ -162,7 +304,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var text = ""
         var image: NSImage?
 
-        if !model.online {
+        if model.blocked {
+            text = model.current.map { (Prefs.showFlag ? flagEmoji($0.countryCode) + " " : "") + $0.country } ?? ""
+            image = StatusBadge.image(text: "已断网", color: .systemRed)
+        } else if !model.online {
             text = "无网络"
             image = StatusBadge.symbol("wifi.slash")
         } else if let c = model.current {
@@ -183,9 +328,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.title = text.isEmpty ? "" : text + " "
         button.image = image
         button.toolTip = model.current.map { "\($0.ip)\n\($0.isp)\n\($0.asn)" }
-        if ProcessInfo.processInfo.environment["NETBAR_DEBUG"] != nil {
-            print("[title] \(text) [\(model.current?.kind.rawValue ?? "-")]"); fflush(stdout)
-        }
+        debugLog("[title] \(text) [\(model.blocked ? "已断网" : model.current?.kind.rawValue ?? "-")]")
+    }
+
+    private func debugLog(_ s: String) {
+        if ProcessInfo.processInfo.environment["NETBAR_DEBUG"] != nil { print(s); fflush(stdout) }
     }
 
     // MARK: 菜单
@@ -195,13 +342,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.delegate = self
         m.autoenablesItems = false
 
-        cardHost = NSHostingView(rootView: CardView(model: model) { [weak self] s in self?.copy(s) })
+        cardHost = NSHostingView(rootView: CardView(
+            model: model,
+            onCopy: { [weak self] s in self?.copy(s) },
+            onRestore: { [weak self] in self?.restoreNetwork() },
+            onInstall: { [weak self] in self?.installHelper() }))
         let cardItem = NSMenuItem()
         cardItem.view = cardHost
         m.addItem(cardItem)
         resizeCard()
 
         m.addItem(.separator())
+        restoreItem = item("恢复放行网络", "checkmark.shield", #selector(restoreNetwork))
+        m.addItem(restoreItem)
         refreshItem = item("立即刷新", "arrow.clockwise", #selector(refresh), key: "r")
         m.addItem(refreshItem)
         copyItem = item("复制出口 IP", "doc.on.doc", #selector(copyIP), key: "c")
@@ -232,8 +385,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         resizeCard()
-        refreshItem.isEnabled = model.online
+        refreshItem.isEnabled = model.online && !model.blocked
         copyItem.isEnabled = model.current != nil
+        restoreItem.isHidden = !model.blocked
         rebuildSettings()
     }
 
@@ -268,6 +422,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         sm.addItem(.separator())
+        let guardItem = NSMenuItem(title: "安全防护", action: nil, keyEquivalent: "")
+        guardItem.image = NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: nil)
+        guardItem.submenu = buildGuardMenu()
+        sm.addItem(guardItem)
+
+        sm.addItem(.separator())
         let notify = NSMenuItem(title: "IP 变化时通知", action: #selector(togglePref(_:)), keyEquivalent: "")
         notify.target = self
         notify.representedObject = "notifyOnChange"
@@ -277,6 +437,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         sm.addItem(login)
+    }
+
+    private func buildGuardMenu() -> NSMenu {
+        let gm = NSMenu()
+        gm.autoenablesItems = false
+        func toggle(_ title: String, _ key: String, _ on: Bool, indent: Int = 0) {
+            let it = NSMenuItem(title: title, action: #selector(toggleGuard(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = key
+            it.state = on ? .on : .off
+            it.indentationLevel = indent
+            gm.addItem(it)
+        }
+        func header(_ t: String) {
+            let it = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+            it.isEnabled = false
+            gm.addItem(it)
+        }
+
+        toggle("危险出口时自动断网", "enabled", Guard.enabled)
+        gm.addItem(.separator())
+        header("触发条件")
+        toggle("机房 IP", "hosting", Guard.blockHosting, indent: 1)
+        toggle("被标记为代理 / VPN 的 IP", "proxyFlag", Guard.blockProxyFlag, indent: 1)
+        toggle("类型未知的 IP", "unknown", Guard.blockUnknown, indent: 1)
+
+        let regions = Guard.regions
+        let regionItem = NSMenuItem(title: "危险地区（\(regions.isEmpty ? "无" : regions.joined(separator: ", "))）",
+                                    action: nil, keyEquivalent: "")
+        regionItem.indentationLevel = 1
+        let rm = NSMenu()
+        var listed = Guard.presetRegions
+        for code in regions where !listed.contains(where: { $0.code == code }) {
+            listed.append((code, Lookup.countryName(code: code, fallback: code)))
+        }
+        for r in listed {
+            let it = NSMenuItem(title: "\(flagEmoji(r.code))  \(r.name)  \(r.code)",
+                                action: #selector(toggleRegion(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = r.code
+            it.state = regions.contains(r.code) ? .on : .off
+            rm.addItem(it)
+        }
+        rm.addItem(.separator())
+        let custom = NSMenuItem(title: "自定义国家 / 地区代码…", action: #selector(editRegions), keyEquivalent: "")
+        custom.target = self
+        rm.addItem(custom)
+        regionItem.submenu = rm
+        gm.addItem(regionItem)
+
+        gm.addItem(.separator())
+        if model.blocked {
+            let it = item("恢复放行网络", "checkmark.shield", #selector(restoreNetwork))
+            it.isEnabled = model.helperInstalled
+            gm.addItem(it)
+        } else {
+            let it = item("立即断网", "xmark.shield", #selector(manualBlock))
+            it.isEnabled = model.helperInstalled
+            gm.addItem(it)
+        }
+
+        gm.addItem(.separator())
+        header(model.helperInstalled ? "断网组件：已安装" : "断网组件：未安装")
+        if model.helperInstalled {
+            gm.addItem(item("卸载断网组件…", "trash", #selector(uninstallHelper)))
+        } else {
+            gm.addItem(item("安装断网组件…", "lock.shield", #selector(installHelper)))
+        }
+        return gm
+    }
+
+    @objc private func toggleGuard(_ sender: NSMenuItem) {
+        switch sender.representedObject as? String {
+        case "enabled": Guard.enabled.toggle()
+        case "hosting": Guard.blockHosting.toggle()
+        case "proxyFlag": Guard.blockProxyFlag.toggle()
+        case "unknown": Guard.blockUnknown.toggle()
+        default: return
+        }
+        if let c = model.current { checkGuard(c) }
+        resizeCard()
+    }
+
+    @objc private func toggleRegion(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        var r = Guard.regions
+        if let i = r.firstIndex(of: code) { r.remove(at: i) } else { r.append(code) }
+        Guard.regions = r
+        if let c = model.current { checkGuard(c) }
+        resizeCard()
+    }
+
+    @objc private func editRegions() {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "危险地区"
+        a.informativeText = "填写两位国家 / 地区代码，用逗号或空格分隔，例如：CN, HK, RU\n出口 IP 位于这些地区时会自动断网。"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = Guard.regions.joined(separator: ", ")
+        a.accessoryView = field
+        a.addButton(withTitle: "保存")
+        a.addButton(withTitle: "取消")
+        a.window.initialFirstResponder = field
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let codes = field.stringValue.uppercased()
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { $0.count == 2 }
+        var unique: [String] = []
+        for c in codes where !unique.contains(c) { unique.append(c) }
+        Guard.regions = unique
+        if let c = model.current { checkGuard(c) }
+        resizeCard()
     }
 
     // MARK: 菜单动作
