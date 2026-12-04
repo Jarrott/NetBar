@@ -20,8 +20,17 @@ struct Screenshots {
         let blocked = blockedModel()
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: blocked, height: 690).environment(\.colorScheme, scheme),
+            save(Hero(model: blocked, height: 714).environment(\.colorScheme, scheme),
                  to: "\(out)/killswitch-\(name).png")
+        }
+
+        // 应用内升级：发现新版本时的卡片 + 展开的设置子菜单（显示当前版本号）
+        let update = sampleModel()
+        update.updateVersion = "1.3.0"
+        for scheme in [ColorScheme.dark, .light] {
+            let name = scheme == .dark ? "dark" : "light"
+            save(Hero(model: update, height: 664, showSettings: true).environment(\.colorScheme, scheme),
+                 to: "\(out)/update-\(name).png")
         }
         // 只供检查用：其他防护状态的卡片
         if let review = ProcessInfo.processInfo.environment["NETBAR_REVIEW"] {
@@ -101,7 +110,8 @@ struct Screenshots {
 
 private struct Hero: View {
     @ObservedObject var model: Model
-    var height: CGFloat = 526
+    var height: CGFloat = 550
+    var showSettings = false
     @Environment(\.colorScheme) var scheme
     var dark: Bool { scheme == .dark }
 
@@ -117,7 +127,8 @@ private struct Hero: View {
                 MenuBar(model: model)
                 HStack {
                     Spacer()
-                    Dropdown(model: model).padding(.trailing, 120)
+                    Dropdown(model: model, settingsOpen: showSettings)
+                        .padding(.trailing, showSettings ? 40 : 120)
                 }
                 .padding(.top, 6)
                 Spacer(minLength: 0)
@@ -165,17 +176,27 @@ private struct MenuBar: View {
 
 private struct Dropdown: View {
     @ObservedObject var model: Model
+    var settingsOpen = false
+    static let submenuDrop: CGFloat = 60
     @Environment(\.colorScheme) var scheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             CardView(model: model, onCopy: { _ in })
             Divider().padding(.vertical, 5).padding(.horizontal, 10)
+            if let v = model.updateVersion { row("arrow.down.circle", "升级到 \(v)", "") }
             if model.blocked { row("checkmark.shield", "恢复放行网络", "") }
             row("arrow.clockwise", "立即刷新", "⌘R")
             row("doc.on.doc", "复制出口 IP", "⌘C")
             Divider().padding(.vertical, 5).padding(.horizontal, 10)
-            row("gearshape", "设置", "›")
+            row("gearshape", "设置", "›", highlighted: settingsOpen)
+                // 展开的子菜单开在左侧；靠近屏幕底部时 macOS 会把子菜单整体上移，这里同样上移
+                .overlay(alignment: .bottomLeading) {
+                    if settingsOpen {
+                        SettingsMenu().fixedSize().offset(x: -198, y: Self.submenuDrop)
+                    }
+                }
+            row("arrow.triangle.2.circlepath", "检查更新…", "")
             row("power", "退出 NetBar", "⌘Q")
         }
         .padding(.bottom, 6)
@@ -188,16 +209,78 @@ private struct Dropdown: View {
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.12)))
     }
 
-    private func row(_ symbol: String, _ title: String, _ key: String) -> some View {
+    private func row(_ symbol: String, _ title: String, _ key: String, highlighted: Bool = false) -> some View {
         HStack(spacing: 8) {
             Image(systemName: symbol).frame(width: 16)
             Text(title)
             Spacer()
-            Text(key).foregroundStyle(.secondary)
+            Text(key).foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 16)
+        .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .padding(.horizontal, 10)
         .padding(.vertical, 3.5)
+        .background(RoundedRectangle(cornerRadius: 5).fill(highlighted ? Color.accentColor : .clear))
+        .padding(.horizontal, 6)
+    }
+}
+
+/// 展开的「设置」子菜单（和 main.swift 里 rebuildSettings 的内容一致）
+private struct SettingsMenu: View {
+    @Environment(\.colorScheme) var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header("刷新间隔")
+            check("10 秒", false, indent: true)
+            check("30 秒", true, indent: true)
+            check("1 分钟", false, indent: true)
+            check("5 分钟", false, indent: true)
+            divider
+            header("菜单栏显示")
+            check("国旗", true, indent: true)
+            check("城市", false, indent: true)
+            check("IP 地址", false, indent: true)
+            divider
+            HStack(spacing: 6) {
+                Image(systemName: "shield.lefthalf.filled").frame(width: 14)
+                Text("安全防护")
+                Spacer()
+                Text("›").foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12).padding(.trailing, 14).padding(.vertical, 3)
+            divider
+            check("IP 变化时通知", false)
+            check("开机启动", true)
+            check("自动检查更新", true)
+            divider
+            header("NetBar \(Updater.currentVersion)")
+        }
+        .font(.system(size: 13))
+        .padding(.vertical, 6)
+        .frame(width: 200)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(scheme == .dark ? Color(white: 0.19) : Color(white: 0.98))
+                .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
+    }
+
+    private var divider: some View { Divider().padding(.vertical, 5).padding(.horizontal, 10) }
+
+    private func header(_ t: String) -> some View {
+        Text(t).foregroundStyle(.secondary)
+            .padding(.leading, 34).padding(.vertical, 3)
+    }
+
+    private func check(_ t: String, _ on: Bool, indent: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                .frame(width: 14).opacity(on ? 1 : 0)
+            Text(t)
+        }
+        .padding(.leading, indent ? 32 : 12).padding(.vertical, 3)
     }
 }
 
