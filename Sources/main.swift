@@ -296,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if model.helperInstalled {
                 notify("🛡️ 断网组件已就绪", "出口命中危险条件时会自动断网：\(Guard.summary)")
             } else {
-                alert("安装断网组件失败", "安装完成但无法调用，请检查 /etc/sudoers.d/local.netbar。")
+                alert("安装断网组件失败", "安装完成但无法调用，请检查 /etc/sudoers.d/netbar。")
             }
             refresh()
         }

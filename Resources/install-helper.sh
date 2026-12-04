@@ -4,7 +4,9 @@
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 HELPER=/Library/PrivilegedHelperTools/local.netbar.pf
-SUDOERS=/etc/sudoers.d/local.netbar
+# 注意：sudo 会忽略 sudoers.d 里文件名带「.」的文件，所以这里不能叫 local.netbar
+SUDOERS=/etc/sudoers.d/netbar
+LEGACY_SUDOERS=/etc/sudoers.d/local.netbar
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 case "${1:-}" in
@@ -23,7 +25,7 @@ $USER_NAME ALL=(root) NOPASSWD: $HELPER block, $HELPER unblock, $HELPER status
 EOF
     if visudo -cf "$TMP" >/dev/null; then
         install -o root -g wheel -m 440 "$TMP" "$SUDOERS"
-        rm -f "$TMP"
+        rm -f "$TMP" "$LEGACY_SUDOERS"
     else
         rm -f "$TMP" "$HELPER"
         echo "sudoers check failed" >&2
@@ -33,7 +35,7 @@ EOF
     ;;
 uninstall)
     [ -x "$HELPER" ] && "$HELPER" unblock >/dev/null 2>&1 || true
-    rm -f "$HELPER" "$SUDOERS"
+    rm -f "$HELPER" "$SUDOERS" "$LEGACY_SUDOERS"
     echo uninstalled
     ;;
 *)
