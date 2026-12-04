@@ -1,5 +1,16 @@
 # NetBar — Mac 菜单栏网络出口监听
 
+<p align="center">
+  <a href="https://github.com/rutmular-oss/NetBar/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-NetBar%20for%20macOS-2ea44f?style=for-the-badge&logo=apple&logoColor=white" alt="下载 NetBar"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/rutmular-oss/NetBar/releases/latest"><img src="https://img.shields.io/github/v/release/rutmular-oss/NetBar?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=2ea44f" alt="最新版本"></a>
+  <a href="https://github.com/rutmular-oss/NetBar/releases"><img src="https://img.shields.io/github/downloads/rutmular-oss/NetBar/total?label=%E4%B8%8B%E8%BD%BD%E6%AC%A1%E6%95%B0&color=blue" alt="下载次数"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-lightgrey?logo=apple" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-%E9%80%9A%E7%94%A8-lightgrey" alt="Apple Silicon + Intel">
+</p>
+
 菜单栏常驻显示当前出口 IP 的「国家-线路类型」，例如 `韩国-家宽`、`日本-机房`、`美国-移动`。
 
 <p align="center">
