@@ -20,7 +20,7 @@ struct Screenshots {
         let blocked = blockedModel()
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: blocked, height: 714).environment(\.colorScheme, scheme),
+            save(Hero(model: blocked, height: 760).environment(\.colorScheme, scheme),
                  to: "\(out)/killswitch-\(name).png")
         }
 
@@ -30,8 +30,14 @@ struct Screenshots {
         update.updateVersion = v.count >= 2 ? "\(v[0]).\(v[1] + 1).0" : "9.9.0"   // 示例：下一个小版本
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: update, height: 664, showSettings: true).environment(\.colorScheme, scheme),
+            save(Hero(model: update, height: 712, showSettings: true).environment(\.colorScheme, scheme),
                  to: "\(out)/update-\(name).png")
+        }
+        // WebRTC：展开的 WebRTC 子菜单
+        for scheme in [ColorScheme.dark, .light] {
+            let name = scheme == .dark ? "dark" : "light"
+            save(Hero(model: model, height: 636, showWebRTC: true).environment(\.colorScheme, scheme),
+                 to: "\(out)/webrtc-\(name).png")
         }
         // IP 详情：纯净度、线路追踪两个标签页并排
         let (purity, route) = sampleDetail(model)
@@ -50,6 +56,11 @@ struct Screenshots {
                  to: "\(review)/disabled.png")
             let c = sampleModel(); c.updateVersion = "1.2.0"
             save(CardView(model: c, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/update.png")
+            let e = sampleModel(); e.webrtcMode = .allow; e.webrtcCheck = .leaks("198.51.100.200")
+            save(CardView(model: e, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/webrtc-leak.png")
+            let f = sampleModel(); f.webrtcMode = .block; f.webrtcCheck = .hidden
+            save(CardView(model: f, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
+                 to: "\(review)/webrtc-block.png")
             let d = sampleModel(); d.updateVersion = "1.2.0"; d.updating = true
             save(CardView(model: d, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/updating.png")
@@ -80,6 +91,8 @@ struct Screenshots {
         m.helperInstalled = true
         m.guardEnabled = true
         m.guardSummary = "机房 IP · 中国大陆、朝鲜、缅甸"
+        m.webrtcMode = .bind
+        m.webrtcCheck = .matches(kr.ip)
         m.history = [
             HistoryEntry(date: base.addingTimeInterval(-60 * 3), info: kr),
             HistoryEntry(date: base.addingTimeInterval(-60 * 41), info: jp),
@@ -157,8 +170,9 @@ struct Screenshots {
 
 private struct Hero: View {
     @ObservedObject var model: Model
-    var height: CGFloat = 550
+    var height: CGFloat = 596
     var showSettings = false
+    var showWebRTC = false
     @Environment(\.colorScheme) var scheme
     var dark: Bool { scheme == .dark }
 
@@ -174,8 +188,8 @@ private struct Hero: View {
                 MenuBar(model: model)
                 HStack {
                     Spacer()
-                    Dropdown(model: model, settingsOpen: showSettings)
-                        .padding(.trailing, showSettings ? 40 : 120)
+                    Dropdown(model: model, settingsOpen: showSettings, webrtcOpen: showWebRTC)
+                        .padding(.trailing, showWebRTC ? 24 : (showSettings ? 40 : 120))
                 }
                 .padding(.top, 6)
                 Spacer(minLength: 0)
@@ -224,6 +238,7 @@ private struct MenuBar: View {
 private struct Dropdown: View {
     @ObservedObject var model: Model
     var settingsOpen = false
+    var webrtcOpen = false
     static let submenuDrop: CGFloat = 60
     @Environment(\.colorScheme) var scheme
 
@@ -235,6 +250,13 @@ private struct Dropdown: View {
             if model.blocked { row("checkmark.shield", "恢复放行网络") }
             row("arrow.clockwise", "立即刷新", key: "R")
             row("doc.on.doc", "复制出口 IP", key: "C")
+            row(model.webrtcMode.symbol, "WebRTC：\(model.webrtcMode.title)", submenu: true, highlighted: webrtcOpen)
+                // 靠近屏幕底部时 macOS 会把子菜单整体上移，这里同样上移
+                .overlay(alignment: .bottomLeading) {
+                    if webrtcOpen {
+                        WebRTCMenu(model: model).fixedSize().offset(x: -358, y: 112)
+                    }
+                }
             divider
             row("gearshape", "设置", submenu: true, highlighted: settingsOpen)
                 // 展开的子菜单开在左侧；靠近屏幕底部时 macOS 会把子菜单整体上移，这里同样上移
@@ -339,6 +361,55 @@ private struct SettingsMenu: View {
         }
         .padding(.leading, indent ? 32 : 12).padding(.vertical, 3)
     }
+}
+
+/// 展开的「WebRTC」子菜单（和 main.swift 里 rebuildWebRTCMenu 的内容一致）
+private struct WebRTCMenu: View {
+    @ObservedObject var model: Model
+    @Environment(\.colorScheme) var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(status).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.leading, 12).padding(.trailing, 14).padding(.vertical, 3)
+            divider
+            ForEach(WebRTCMode.allCases, id: \.self) { m in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 14).opacity(m == model.webrtcMode ? 1 : 0)
+                    Image(systemName: m.symbol).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(m.title)
+                        Text(m.explanation).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 12).padding(.trailing, 14).padding(.vertical, 3.5)
+            }
+            divider
+            HStack(spacing: 6) {
+                Color.clear.frame(width: 14, height: 1)
+                Image(systemName: "arrow.clockwise").frame(width: 18)
+                Text("重新检测")
+            }
+            .padding(.leading, 12).padding(.vertical, 3)
+        }
+        .font(.system(size: 13))
+        .padding(.vertical, 6)
+        .frame(width: 350, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(scheme == .dark ? Color(white: 0.19) : Color(white: 0.98))
+                .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
+    }
+
+    private var status: String {
+        if case .matches(let ip) = model.webrtcCheck { return "网页通过 WebRTC 看到 \(ip)，与出口一致" }
+        return "网页通过 WebRTC 拿不到公网 IP"
+    }
+
+    private var divider: some View { Divider().padding(.vertical, 5).padding(.horizontal, 10) }
 }
 
 /// 菜单栏 + 两个并排的详情面板

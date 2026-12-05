@@ -20,8 +20,9 @@ install)
     install -o root -g wheel -m 755 "$HERE/netbar-pf.sh" "$HELPER"
     TMP=$(mktemp)
     cat > "$TMP" <<EOF
-# NetBar 断网组件：允许 $USER_NAME 免密码执行固定的三个 pf 操作
-$USER_NAME ALL=(root) NOPASSWD: $HELPER block, $HELPER unblock, $HELPER status
+# NetBar 网络组件：允许 $USER_NAME 免密码执行固定的几个 pf 操作（断网、WebRTC 拦截）
+$USER_NAME ALL=(root) NOPASSWD: $HELPER block, $HELPER unblock, $HELPER status, \\
+    $HELPER webrtc-allow, $HELPER webrtc-bind, $HELPER webrtc-block, $HELPER webrtc-status
 EOF
     if visudo -cf "$TMP" >/dev/null; then
         install -o root -g wheel -m 440 "$TMP" "$SUDOERS"
@@ -35,6 +36,7 @@ EOF
     ;;
 uninstall)
     [ -x "$HELPER" ] && "$HELPER" unblock >/dev/null 2>&1 || true
+    [ -x "$HELPER" ] && "$HELPER" webrtc-allow >/dev/null 2>&1 || true
     rm -f "$HELPER" "$SUDOERS" "$LEGACY_SUDOERS"
     echo uninstalled
     ;;

@@ -32,6 +32,10 @@ final class Model: ObservableObject {
     @Published var blockedIP: String?
     @Published var guardWarning: String?
     @Published var allowedReason: String?
+
+    // WebRTC
+    @Published var webrtcMode: WebRTCMode = WebRTC.mode
+    @Published var webrtcCheck: WebRTCCheck?
 }
 
 // MARK: - 菜单栏徽章
@@ -126,6 +130,13 @@ struct CardView: View {
                         .lineLimit(2)
                 }
                 Details(info: c, model: model, onCopy: onCopy, onInstall: onInstall)
+                if case .leaks(let ip) = model.webrtcCheck {
+                    Label("网页能通过 WebRTC 看到 \(ip)，和出口不一致。可在菜单「WebRTC」里选「跟随出口 IP」。",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else if let e = model.lastError {
                 StatusBlock(symbol: "exclamationmark.triangle", title: "无法获取出口信息", detail: e)
                 LocalList(addresses: model.localAddresses, onCopy: onCopy)
@@ -292,6 +303,11 @@ private struct Details: View {
                         .lineLimit(2)
                 }
             }
+            GridRow {
+                icon(model.webrtcMode.symbol)
+                label("WebRTC")
+                WebRTCStatus(mode: model.webrtcMode, check: model.webrtcCheck)
+            }
             if let d = model.lastUpdate {
                 row("clock", "更新", "\(Fmt.hms.string(from: d)) · \(info.source)")
             }
@@ -317,6 +333,40 @@ private struct Details: View {
             icon(sym)
             label(k)
             Text(v).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+        }
+    }
+}
+
+/// WebRTC 一行：当前模式 + 网页通过 WebRTC 能看到的 IP
+struct WebRTCStatus: View {
+    let mode: WebRTCMode
+    let check: WebRTCCheck?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(mode.shortTitle).font(.system(size: 12, weight: .medium))
+            Text("·").foregroundStyle(.tertiary)
+            Text(result).font(.system(size: 12)).foregroundStyle(color)
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .help("NetBar 用和浏览器相同的 STUN 请求检测网页通过 WebRTC 能拿到的公网 IP")
+    }
+
+    private var result: String {
+        switch check {
+        case nil, .checking?: return "检测中…"
+        case .matches?: return "与出口一致"
+        case .leaks(let ip)?: return "暴露 \(ip)"
+        case .hidden?: return mode == .allow ? "拿不到公网 IP" : "已拦截"
+        }
+    }
+
+    private var color: Color {
+        switch check {
+        case nil, .checking?: return .secondary
+        case .leaks?: return .orange
+        case .matches?, .hidden?: return Color(nsColor: .systemGreen)
         }
     }
 }

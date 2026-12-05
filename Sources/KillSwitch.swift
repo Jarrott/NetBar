@@ -77,7 +77,7 @@ enum KillSwitch {
     enum State { case blocked, open, notInstalled }
 
     /// 通过 sudo -n 调用助手，不会弹密码框；未安装时返回 nil
-    private static func runHelper(_ arg: String) -> String? {
+    static func runHelper(_ arg: String) -> String? {
         guard FileManager.default.isExecutableFile(atPath: helperPath) else { return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
@@ -124,7 +124,7 @@ enum KillSwitch {
         var cmd = "\"/bin/sh \" & quoted form of \(q(script))"
         cmd += install ? " & \" install \" & quoted form of \(q(NSUserName()))" : " & \" uninstall\""
         let prompt = install
-            ? "NetBar 要安装断网组件：出口 IP 命中危险条件时自动断开本机网络。只需授权这一次。"
+            ? "NetBar 要安装网络组件：出口 IP 命中危险条件时自动断网，以及控制 WebRTC。只需授权这一次。"
             : "NetBar 要卸载断网组件。"
         let source = "do shell script \(cmd) with prompt \(q(prompt)) with administrator privileges"
         var err: NSDictionary?

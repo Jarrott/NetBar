@@ -33,6 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var updateTimer: Timer?
     private var updateItem: NSMenuItem!
 
+    // WebRTC
+    private var webrtcItem: NSMenuItem!
+    private var webrtcMenu = NSMenu()
+    private var webrtcCheckedAt: Date?
+    private var webrtcCheckedIP: String?
+    private var webrtcCheckSeq = 0
+    private var webrtcWarnedIP: String?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let b = statusItem.button {
@@ -63,8 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             // 打开软件时自动安装（或更新）断网组件；用户取消过就不再自动弹出
             let needsInstall = st == .notInstalled || !KillSwitch.helperUpToDate()
-            if Guard.enabled && needsInstall && !Guard.installDeclined && KillSwitch.bundledHelper != nil {
+            let wantsHelper = Guard.enabled || WebRTC.mode != .allow
+            if wantsHelper && needsInstall && !Guard.installDeclined && KillSwitch.bundledHelper != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.installHelper(auto: true) }
+            } else {
+                self.syncWebRTCRules()
             }
             self.startUpdateChecks()
         }
@@ -176,9 +187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changed = ok != model.online
         model.online = ok
         model.localAddresses = LocalNet.addresses()
+        webrtcCheckedAt = nil   // 线路可能变了（例如打开 / 关闭 TUN），下次刷新时重新检测 WebRTC
         if !ok {
             updateTitle()
         } else if changed || model.current != nil {
+            if WebRTC.mode == .bind { syncWebRTCRules() }   // 新插上的网卡也要拦截
             scheduleRefresh(after: 1.5)
         }
     }
@@ -265,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let old, Prefs.notifyOnChange { notifyChange(from: old, to: info) }
             }
             checkGuard(info)
+            if !model.blocked { checkWebRTCIfNeeded(info.ip) }
         case .failure(let err):
             model.lastError = err.localizedDescription
         }
@@ -369,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Guard.installDeclined = false
             model.helperInstalled = KillSwitch.status() != .notInstalled
             model.guardWarning = nil
+            syncWebRTCRules()
             if model.helperInstalled {
                 notify("🛡️ 断网组件已就绪", "出口命中危险条件时会自动断网：\(Guard.summary)")
             } else {
@@ -388,6 +403,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.helperInstalled = false
         model.blocked = false
         Guard.installDeclined = true   // 主动卸载后，启动时不再自动安装
+        WebRTC.mode = .allow           // 卸载时 WebRTC 规则也一起清掉了
+        model.webrtcMode = .allow
+        webrtcCheckedAt = nil
         updateTitle()
         refresh()
     }
@@ -468,6 +486,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(refreshItem)
         copyItem = item("复制出口 IP", "doc.on.doc", #selector(copyIP), key: "c")
         m.addItem(copyItem)
+        webrtcItem = item("WebRTC", "video", nil)
+        webrtcItem.submenu = webrtcMenu
+        m.addItem(webrtcItem)
 
         m.addItem(.separator())
         let settings = item("设置", "gearshape", nil)
@@ -514,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateItem.isHidden = model.updateVersion == nil
         updateItem.isEnabled = !model.updating
         updateItem.title = model.updating ? "正在升级…" : "升级到 \(model.updateVersion ?? "")"
+        rebuildWebRTCMenu()
         rebuildSettings()
     }
 
@@ -690,6 +712,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Guard.regions = unique
         if let c = model.current { checkGuard(c) }
         syncGuard()
+    }
+
+    // MARK: WebRTC
+
+    private func rebuildWebRTCMenu() {
+        let mode = model.webrtcMode
+        webrtcItem.title = "WebRTC：\(mode.title)"
+        webrtcItem.image = NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil)
+
+        let wm = webrtcMenu
+        wm.removeAllItems()
+        wm.autoenablesItems = false
+        let status = NSMenuItem(title: webrtcCheckText, action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        wm.addItem(status)
+        wm.addItem(.separator())
+        for m in WebRTCMode.allCases {
+            let it = NSMenuItem(title: m.title, action: #selector(setWebRTCMode(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = m.rawValue
+            it.state = m == mode ? .on : .off
+            it.image = NSImage(systemSymbolName: m.symbol, accessibilityDescription: nil)
+            showImage(it)
+            if #available(macOS 14.4, *) { it.subtitle = m.explanation } else { it.toolTip = m.explanation }
+            wm.addItem(it)
+        }
+        wm.addItem(.separator())
+        let again = item("重新检测", "arrow.clockwise", #selector(recheckWebRTC))
+        again.isEnabled = model.current != nil && !model.blocked && model.webrtcCheck != .checking
+        wm.addItem(again)
+    }
+
+    private var webrtcCheckText: String {
+        switch model.webrtcCheck {
+        case nil: return "网页通过 WebRTC 能看到的 IP：未检测"
+        case .checking?: return "正在检测网页通过 WebRTC 能看到的 IP…"
+        case .matches(let ip)?: return "网页通过 WebRTC 看到 \(ip)，与出口一致"
+        case .leaks(let ip)?: return "⚠️ 网页通过 WebRTC 能看到 \(ip)，与出口不一致"
+        case .hidden?: return "网页通过 WebRTC 拿不到公网 IP"
+        }
+    }
+
+    @objc private func setWebRTCMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let m = WebRTCMode(rawValue: raw) else { return }
+        // 拦截需要组件里的 WebRTC 规则；没装或是旧版本组件就先安装（会弹一次管理员授权）
+        if m != .allow && (!model.helperInstalled || !KillSwitch.helperUpToDate()) {
+            installHelper(auto: false)
+            guard model.helperInstalled, KillSwitch.helperUpToDate() else { return }
+        }
+        WebRTC.mode = m
+        model.webrtcMode = m
+        syncWebRTCRules(recheck: true)
+    }
+
+    @objc private func recheckWebRTC() {
+        webrtcCheckedAt = nil
+        if let ip = model.current?.ip { checkWebRTCIfNeeded(ip) }
+    }
+
+    /// 让防火墙规则和用户选择的模式一致（重启后规则会失效，所以启动时也要调用）
+    private func syncWebRTCRules(recheck: Bool = false) {
+        let want = WebRTC.mode
+        Task { @MainActor in
+            let ok = await Self.background { () -> Bool in
+                // 允许模式下组件没装或是旧版本都没关系，本来就没有规则
+                if want == .allow && WebRTC.status() == nil { return true }
+                // 跟随出口模式每次都重新加载，把新出现的网卡也加进规则
+                if want != .bind && WebRTC.status() == want { return true }
+                return WebRTC.apply(want)
+            }
+            self.debugLog("[webrtc] 应用规则 \(want.rawValue)：\(ok ? "成功" : "失败")")
+            if !ok && recheck {
+                self.alert("WebRTC 设置失败", "无法调用网络组件。可以在「设置 → 安全防护」里卸载后重新安装。")
+            }
+            if recheck { self.recheckWebRTC() }
+        }
+    }
+
+    /// 出口 IP 变了、线路变了或者距离上次检测超过 5 分钟时，重新检测 WebRTC 能看到的 IP
+    private func checkWebRTCIfNeeded(_ exitIP: String) {
+        if exitIP == webrtcCheckedIP, let t = webrtcCheckedAt, Date().timeIntervalSince(t) < 300 { return }
+        webrtcCheckedIP = exitIP
+        webrtcCheckedAt = Date()
+        webrtcCheckSeq += 1
+        let seq = webrtcCheckSeq
+        model.webrtcCheck = .checking
+        Task { @MainActor in
+            let r = await WebRTC.check(exitIP: exitIP)
+            guard seq == self.webrtcCheckSeq else { return }
+            self.model.webrtcCheck = r
+            self.debugLog("[webrtc] 模式 \(self.model.webrtcMode.rawValue)，检测结果 \(r)")
+            if case .leaks(let ip) = r, self.webrtcWarnedIP != ip {
+                self.webrtcWarnedIP = ip
+                self.notify("⚠️ WebRTC 会暴露另一个 IP",
+                            "网页能通过 WebRTC 看到 \(ip)，出口是 \(exitIP)。可在 NetBar 菜单「WebRTC」里选「跟随出口 IP」。")
+            }
+            self.resizeCard()
+        }
     }
 
     // MARK: 菜单动作
