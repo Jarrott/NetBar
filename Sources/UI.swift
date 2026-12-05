@@ -129,18 +129,12 @@ struct CardView: View {
                         .foregroundStyle(.orange)
                         .lineLimit(2)
                 }
-                Details(info: c, model: model, onCopy: onCopy, onInstall: onInstall)
-                if case .leaks(let ip) = model.webrtcCheck {
-                    Label("网页能通过 WebRTC 看到 \(ip)，和出口不一致。可在菜单「WebRTC」里选「跟随出口 IP」。",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Details(info: c, model: model, onCopy: onCopy)
+                ProtectionTiles(model: model, onInstall: onInstall)
             } else if let e = model.lastError {
                 StatusBlock(symbol: "exclamationmark.triangle", title: "无法获取出口信息", detail: e)
                 LocalList(addresses: model.localAddresses, onCopy: onCopy)
-                GuardStatus(model: model, onInstall: onInstall)
+                ProtectionTiles(model: model, onInstall: onInstall)
             } else {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -263,7 +257,6 @@ private struct Details: View {
     let info: IPInfo
     @ObservedObject var model: Model
     var onCopy: (String) -> Void
-    var onInstall: () -> Void
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
@@ -288,25 +281,6 @@ private struct Details: View {
                     }
                     .font(.system(size: 12))
                 }
-            }
-            GridRow {
-                icon("shield.lefthalf.filled")
-                label("防护")
-                GuardStatus(model: model, onInstall: onInstall, showSummary: false)
-            }
-            if model.guardEnabled && !model.guardSummary.isEmpty {
-                GridRow(alignment: .firstTextBaseline) {
-                    icon("bolt.shield")
-                    label("触发")
-                    Text(model.guardSummary)
-                        .font(.system(size: 12))
-                        .lineLimit(2)
-                }
-            }
-            GridRow {
-                icon(model.webrtcMode.symbol)
-                label("WebRTC")
-                WebRTCStatus(mode: model.webrtcMode, check: model.webrtcCheck)
             }
             if let d = model.lastUpdate {
                 row("clock", "更新", "\(Fmt.hms.string(from: d)) · \(info.source)")
@@ -333,40 +307,6 @@ private struct Details: View {
             icon(sym)
             label(k)
             Text(v).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-        }
-    }
-}
-
-/// WebRTC 一行：当前模式 + 网页通过 WebRTC 能看到的 IP
-struct WebRTCStatus: View {
-    let mode: WebRTCMode
-    let check: WebRTCCheck?
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(mode.shortTitle).font(.system(size: 12, weight: .medium))
-            Text("·").foregroundStyle(.tertiary)
-            Text(result).font(.system(size: 12)).foregroundStyle(color)
-                .lineLimit(1).truncationMode(.middle)
-        }
-        .help("NetBar 用和浏览器相同的 STUN 请求检测网页通过 WebRTC 能拿到的公网 IP")
-    }
-
-    private var result: String {
-        switch check {
-        case nil, .checking?: return "检测中…"
-        case .matches?: return "与出口一致"
-        case .leaks(let ip)?: return "暴露 \(ip)"
-        case .hidden?: return mode == .allow ? "拿不到公网 IP" : "已拦截"
-        }
-    }
-
-    private var color: Color {
-        switch check {
-        case nil, .checking?: return .secondary
-        case .leaks?: return .orange
-        case .matches?, .hidden?: return Color(nsColor: .systemGreen)
         }
     }
 }
@@ -513,47 +453,116 @@ private struct WarningBanner: View {
 
 // MARK: - 防护状态
 
-struct GuardStatus: View {
+/// 「断网防护」和「WebRTC」两块并排的状态卡：状态一眼能看清，下面一行是说明
+struct ProtectionTiles: View {
     @ObservedObject var model: Model
     var onInstall: () -> Void
-    var showSummary = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 8) {
+            StatusTile(symbol: "shield.lefthalf.filled", title: "断网防护",
+                       status: guardStatus, detail: guardDetail, tint: guardTint,
+                       action: needsInstall ? ("安装", onInstall) : nil)
+            StatusTile(symbol: model.webrtcMode.symbol, title: "WebRTC",
+                       status: rtcStatus, detail: rtcDetail, tint: rtcTint, action: nil)
+                .help(model.webrtcCheck?.isLeak == true
+                      ? "网页通过 WebRTC 能看到另一个 IP。在菜单「WebRTC」里选「跟随出口 IP」可以拦截"
+                      : "NetBar 用和浏览器相同的 STUN 请求，检测网页通过 WebRTC 能拿到的公网 IP。在菜单「WebRTC」里切换模式")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var needsInstall: Bool { !model.helperInstalled && model.guardEnabled && !model.blocked }
+
+    private var guardStatus: String {
+        if model.blocked { return "已断网" }
+        if !model.guardEnabled { return "已关闭" }
+        return model.helperInstalled ? "已就绪" : "未安装"
+    }
+    private var guardDetail: String {
+        if model.blocked { return "点上方「恢复放行网络」恢复" }
+        if !model.guardEnabled { return "危险出口时不会自动断网" }
+        if !model.helperInstalled { return "安装组件后才能自动断网" }
+        return model.guardSummary.isEmpty ? "未设置触发条件" : model.guardSummary
+    }
+    private var guardTint: Color {
+        if model.blocked { return Color(nsColor: .systemRed) }
+        if !model.guardEnabled { return .gray }
+        return model.helperInstalled ? Color(nsColor: .systemGreen) : .orange
+    }
+
+    private var rtcStatus: String {
+        if model.blocked { return "暂停检测" }
+        switch model.webrtcCheck {
+        case nil, .checking?: return "检测中…"
+        case .matches?: return "无泄露"
+        case .hidden?: return model.webrtcMode == .allow ? "无泄露" : "已拦截"
+        case .leaks?: return "IP 不一致"
+        }
+    }
+    private var rtcDetail: String {
+        let mode = model.webrtcMode.title
+        if model.blocked { return "\(mode) · 断网期间不会泄露" }
+        switch model.webrtcCheck {
+        case nil, .checking?: return mode
+        case .matches?: return "\(mode) · 与出口一致"
+        case .hidden?: return "\(mode) · 拿不到公网 IP"
+        case .leaks(let ip)?: return "网页看到 \(ip)"
+        }
+    }
+    private var rtcTint: Color {
+        if model.blocked { return .gray }
+        switch model.webrtcCheck {
+        case nil, .checking?: return .gray
+        case .leaks?: return .orange
+        case .matches?, .hidden?: return Color(nsColor: .systemGreen)
+        }
+    }
+}
+
+private struct StatusTile: View {
+    let symbol: String
+    let title: String
+    let status: String
+    let detail: String
+    let tint: Color
+    let action: (String, () -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+                Text(title).font(.system(size: 10.5, weight: .semibold))
+            }
+            .foregroundStyle(.secondary)
             HStack(spacing: 5) {
-                Circle().fill(color).frame(width: 7, height: 7)
-                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
-                if !model.helperInstalled && model.guardEnabled {
-                    Button(action: onInstall) {
-                        Text("安装")
-                            .font(.system(size: 11, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.orange.opacity(0.18)))
-                            .foregroundStyle(Color.orange)
+                Circle().fill(tint).frame(width: 7, height: 7)
+                Text(status).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
+                Spacer(minLength: 0)
+                if let action {
+                    Button(action: action.1) {
+                        Text(action.0)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(tint.opacity(0.18)))
+                            .foregroundStyle(tint)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            if showSummary && model.guardEnabled && !model.guardSummary.isEmpty {
-                Text("触发：\(model.guardSummary)")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(detail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
-    }
-
-    private var title: String {
-        if model.blocked { return "已断网" }
-        if !model.guardEnabled { return "自动断网已关闭" }
-        return model.helperInstalled ? "断网组件已就绪" : "断网组件未安装"
-    }
-
-    private var color: Color {
-        if model.blocked { return Color(nsColor: .systemRed) }
-        if !model.guardEnabled { return .secondary }
-        return model.helperInstalled ? Color(nsColor: .systemGreen) : .orange
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(tint.opacity(0.09)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tint.opacity(0.16)))
     }
 }
 

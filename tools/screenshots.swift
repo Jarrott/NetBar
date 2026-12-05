@@ -20,7 +20,7 @@ struct Screenshots {
         let blocked = blockedModel()
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: blocked, height: 760).environment(\.colorScheme, scheme),
+            save(Hero(model: blocked, height: 776).environment(\.colorScheme, scheme),
                  to: "\(out)/killswitch-\(name).png")
         }
 
@@ -30,13 +30,13 @@ struct Screenshots {
         update.updateVersion = v.count >= 2 ? "\(v[0]).\(v[1] + 1).0" : "9.9.0"   // 示例：下一个小版本
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: update, height: 712, showSettings: true).environment(\.colorScheme, scheme),
+            save(Hero(model: update, height: 730, showSettings: true).environment(\.colorScheme, scheme),
                  to: "\(out)/update-\(name).png")
         }
         // WebRTC：展开的 WebRTC 子菜单
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: model, height: 636, showWebRTC: true).environment(\.colorScheme, scheme),
+            save(Hero(model: model, height: 652, showWebRTC: true).environment(\.colorScheme, scheme),
                  to: "\(out)/webrtc-\(name).png")
         }
         // IP 详情：纯净度、线路追踪两个标签页并排
@@ -170,7 +170,7 @@ struct Screenshots {
 
 private struct Hero: View {
     @ObservedObject var model: Model
-    var height: CGFloat = 596
+    var height: CGFloat = 614
     var showSettings = false
     var showWebRTC = false
     @Environment(\.colorScheme) var scheme
