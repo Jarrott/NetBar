@@ -11,6 +11,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let model = Model()
     private var timer: Timer?
+    // 快速检测出口：每 3 秒只取一次出口 IP，变了立即完整检测
+    private var quickTimer: Timer?
+    private var quickInFlight = false
+    private var quickIPs: [String: String] = [:]
+    private var lastQuickTrigger: Date?
     private let pathMonitor = NWPathMonitor()
     private var dynStore: SCDynamicStore?
     private var pendingRefresh: DispatchWorkItem?
@@ -67,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.startPathMonitor()
             self.startProxyWatcher()
             self.restartTimer()
+            self.startQuickCheck()
             self.refresh()
 
             // 打开软件时自动安装（或更新）断网组件；用户取消过就不再自动弹出
@@ -187,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changed = ok != model.online
         model.online = ok
         model.localAddresses = LocalNet.addresses()
+        quickIPs = [:]          // 网络变化本身会触发完整检测，快速检测从新的出口重新开始比较
         webrtcCheckedAt = nil   // 线路可能变了（例如打开 / 关闭 TUN），下次刷新时重新检测 WebRTC
         if !ok {
             updateTitle()
@@ -224,6 +231,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.tolerance = min(5, Prefs.interval * 0.1)
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    /// 代理软件切换节点不会改动本机任何网络设置，系统不会通知，只能靠主动检查发现
+    private func startQuickCheck() {
+        quickTimer?.invalidate()
+        quickTimer = nil
+        quickIPs = [:]
+        guard Prefs.quickCheck else { return }
+        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.quickCheck() }
+        }
+        t.tolerance = 0.5
+        RunLoop.main.add(t, forMode: .common)
+        quickTimer = t
+    }
+
+    private func quickCheck() {
+        guard model.online, !model.blocked, !model.refreshing, !quickInFlight, model.current != nil else { return }
+        quickInFlight = true
+        Task { @MainActor in
+            defer { self.quickInFlight = false }
+            guard let r = await Lookup.quickIP(), !self.model.blocked else { return }
+            // 只和同一来源上一次的结果比较：分流规则可能让不同网站走不同节点，和完整检测的 IP 不一定相同
+            let prev = self.quickIPs[r.source]
+            self.quickIPs[r.source] = r.ip
+            guard let prev, prev != r.ip else { return }
+            self.debugLog("[quick] 出口变化 \(prev) → \(r.ip)（\(r.source)），立即完整检测")
+            // 负载均衡类节点每次请求出口都可能不同，至少间隔 6 秒，避免频繁查询被限流
+            let wait = self.lastQuickTrigger.map { 6 - Date().timeIntervalSince($0) } ?? 0
+            self.lastQuickTrigger = Date().addingTimeInterval(max(0, wait))
+            if wait > 0 { self.scheduleRefresh(after: wait) } else { self.refresh() }
+        }
     }
 
     private func scheduleRefresh(after delay: TimeInterval) {
@@ -555,6 +594,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             it.indentationLevel = 1
             sm.addItem(it)
         }
+        let quick = NSMenuItem(title: "快速检测出口变化", action: #selector(toggleQuickCheck), keyEquivalent: "")
+        quick.target = self
+        quick.state = Prefs.quickCheck ? .on : .off
+        quick.toolTip = "每 3 秒检查一次出口 IP（只取 IP，流量很小），代理切换节点后几秒内就能发现并触发防护"
+        if #available(macOS 14.4, *) { quick.subtitle = "每 3 秒检查，节点切换几秒内发现" }
+        sm.addItem(quick)
 
         sm.addItem(.separator())
         let disp = NSMenuItem(title: "菜单栏显示", action: nil, keyEquivalent: "")
@@ -595,6 +640,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ver = NSMenuItem(title: "NetBar \(Updater.currentVersion)", action: nil, keyEquivalent: "")
         ver.isEnabled = false
         sm.addItem(ver)
+    }
+
+    @objc private func toggleQuickCheck() {
+        Prefs.quickCheck.toggle()
+        startQuickCheck()
     }
 
     @objc private func toggleAutoUpdate() {

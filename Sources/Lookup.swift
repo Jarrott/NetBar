@@ -64,6 +64,40 @@ enum Lookup {
         return URLSession(configuration: cfg)
     }()
 
+    /// 每次都新建连接再请求，用完就释放。
+    /// 代理软件切换节点后，已经建立的连接还会走旧节点，复用连接会查到旧的出口 IP。
+    static func freshData(from url: URL, timeout: TimeInterval = 8) async throws -> (Data, URLResponse) {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 2
+        cfg.httpAdditionalHeaders = ["User-Agent": "NetBar/1.0", "Connection": "close"]
+        let s = URLSession(configuration: cfg)
+        defer { s.finishTasksAndInvalidate() }
+        return try await s.data(from: url)
+    }
+
+    /// 快速检测用：只取出口 IP，几百字节、没有次数限制。返回（来源, IP）
+    static func quickIP() async -> (source: String, ip: String)? {
+        var sources: [(String, String)] = [
+            ("cloudflare", "https://www.cloudflare.com/cdn-cgi/trace"),
+            ("ipify", "https://api.ipify.org"),
+        ]
+        // 调试用：NETBAR_DEBUG_QUICK_URL 指向一个返回纯文本 IP 的地址，用来模拟切换节点
+        if let u = ProcessInfo.processInfo.environment["NETBAR_DEBUG_QUICK_URL"] { sources = [("debug", u)] }
+        for (name, u) in sources {
+            guard let (data, resp) = try? await freshData(from: URL(string: u)!, timeout: 3),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            let ip = name == "cloudflare"
+                ? text.split(separator: "\n").first { $0.hasPrefix("ip=") }.map { String($0.dropFirst(3)) }
+                : text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let ip, !ip.isEmpty, ip.count <= 45 { return (name, ip) }
+        }
+        return nil
+    }
+
     // 机房/云厂商关键字，用于兜底判断（主接口的 hosting 字段漏判时也会补上）
     static let hostingKeywords = [
         "hosting", "cloud", "data center", "datacenter", "server", "vps", "colocation",
@@ -90,7 +124,7 @@ enum Lookup {
     /// 主接口 ip-api.com（免费、无需 key、带 hosting/mobile/proxy 标记，限 45 次/分钟）
     static func ipAPI() async throws -> IPInfo {
         let url = URL(string: "http://ip-api.com/json/?lang=zh-CN&fields=status,message,country,countryCode,regionName,city,isp,org,as,mobile,proxy,hosting,query")!
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await freshData(from: url)
         guard let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               (j["status"] as? String) == "success" else {
             throw URLError(.badServerResponse)
@@ -121,7 +155,7 @@ enum Lookup {
     /// 备用接口 ipwho.is（HTTPS，没有线路类型字段，只能按 ISP 名称推断）
     static func ipWhoIs() async throws -> IPInfo {
         let url = URL(string: "https://ipwho.is/?lang=zh-CN")!
-        let (data, _) = try await session.data(from: url)
+        let (data, _) = try await freshData(from: url)
         guard let j = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               (j["success"] as? Bool) == true else {
             throw URLError(.badServerResponse)
@@ -170,6 +204,11 @@ enum Prefs {
     static var showIP: Bool {
         get { d.bool(forKey: "showIP") }
         set { d.set(newValue, forKey: "showIP") }
+    }
+    /// 每 3 秒快速检查一次出口 IP，变了立即完整检测（默认开）
+    static var quickCheck: Bool {
+        get { d.object(forKey: "quickCheck") as? Bool ?? true }
+        set { d.set(newValue, forKey: "quickCheck") }
     }
     static var notifyOnChange: Bool {
         get { d.bool(forKey: "notifyOnChange") }

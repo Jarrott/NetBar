@@ -315,6 +315,7 @@ private struct SettingsMenu: View {
             check("30 秒", true, indent: true)
             check("1 分钟", false, indent: true)
             check("5 分钟", false, indent: true)
+            check("快速检测出口变化", true)
             divider
             header("菜单栏显示")
             check("国旗", true, indent: true)
