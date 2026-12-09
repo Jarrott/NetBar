@@ -32,6 +32,10 @@ final class Model: ObservableObject {
     @Published var blockReason: String?
     @Published var blockedAt: Date?
     @Published var blockedIP: String?
+    /// 断网期间短暂放行、检测当前出口
+    @Published var probing = false
+    /// 上一次「检测并恢复」的结果，例如「出口仍是 x，已重新断网」
+    @Published var probeNote: String?
     @Published var guardWarning: String?
     @Published var allowedReason: String?
 
@@ -110,6 +114,8 @@ struct CardView: View {
     @ObservedObject var model: Model
     var onCopy: (String) -> Void
     var onRestore: () -> Void = {}
+    /// 断网时：短暂放行检测当前出口，安全才恢复
+    var onProbe: () -> Void = {}
     /// 断网时：把这个出口加进可信列表并恢复
     var onAllowExit: () -> Void = {}
     var onInstall: () -> Void = {}
@@ -124,7 +130,7 @@ struct CardView: View {
                 UpdateBanner(model: model, onUpdate: onUpdate, onOpenRelease: onOpenRelease)
             }
             if model.blocked {
-                BlockedBanner(model: model, onRestore: onRestore, onAllowExit: onAllowExit)
+                BlockedBanner(model: model, onRestore: onRestore, onProbe: onProbe, onAllowExit: onAllowExit)
             } else if let w = model.guardWarning {
                 WarningBanner(text: w, showInstall: !model.helperInstalled, onInstall: onInstall)
             } else if let a = model.allowedReason {
@@ -441,12 +447,14 @@ private struct LocalList: View {
 
 private struct BlockedBanner: View {
     @ObservedObject var model: Model
+    /// 不检测，直接放行（包括被拦截的这个出口）
     var onRestore: () -> Void
+    var onProbe: () -> Void
     var onAllowExit: () -> Void = {}
 
     /// 当前出口就是被断网的那个，并且能拿到它的网络（ASN）
     private var canTrust: Bool {
-        guard let c = model.current, c.ip == model.blockedIP else { return false }
+        guard !model.probing, let c = model.current, c.ip == model.blockedIP else { return false }
         return NetworkCheck.asnNumber(c.asn) != nil
     }
 
@@ -469,10 +477,15 @@ private struct BlockedBanner: View {
                     }
                 }
             }
-            Button(action: onRestore) {
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark.shield.fill")
-                    Text("恢复放行网络")
+            Button(action: onProbe) {
+                HStack(spacing: 6) {
+                    if model.probing {
+                        Image(systemName: "hourglass")
+                        Text("正在检测当前出口…")
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                        Text("检测并恢复")
+                    }
                 }
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Color(nsColor: .systemRed))
@@ -482,6 +495,13 @@ private struct BlockedBanner: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("短暂放行 1–3 秒，检测当前出口：安全就恢复网络，不安全或检测不到就立即重新断网")
+            if let note = model.probeNote, !model.probing {
+                Label(note, systemImage: "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if canTrust {
                 Button(action: onAllowExit) {
                     HStack(spacing: 5) {
@@ -498,9 +518,21 @@ private struct BlockedBanner: View {
                 .buttonStyle(.plain)
                 .help("把这个出口所在的网络（ASN）加进「可信出口」，以后不再因为它断网。可在「设置 → 安全防护」里移除")
             }
-            Text("局域网和本机回环仍可访问，其他出站连接都已拦截。")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.75))
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("切换节点后点「检测并恢复」，确认安全才恢复网络。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button(action: onRestore) {
+                    Text("强制恢复").underline()
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.probing)
+                .help("不检测，直接恢复网络，被拦截的这个出口也会放行，直到出口 IP 变化")
+            }
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .systemRed)))
@@ -564,7 +596,7 @@ struct ProtectionTiles: View {
         return model.helperInstalled ? "已就绪" : "未安装"
     }
     private var guardDetail: String {
-        if model.blocked { return "点上方「恢复放行网络」恢复" }
+        if model.blocked { return "切换节点后点上方「检测并恢复」" }
         if !model.guardEnabled { return "危险出口时不会自动断网" }
         if !model.helperInstalled { return "安装组件后才能自动断网" }
         return model.guardSummary.isEmpty ? "未设置触发条件" : model.guardSummary

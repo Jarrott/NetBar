@@ -10,6 +10,7 @@ struct CardContainer: View {
     @ObservedObject var detail: DetailStore
     var onCopy: (String) -> Void
     var onRestore: () -> Void = {}
+    var onProbe: () -> Void = {}
     var onAllowExit: () -> Void = {}
     var onInstall: () -> Void = {}
     var onUpdate: () -> Void = {}
@@ -25,7 +26,7 @@ struct CardContainer: View {
     var body: some View {
         ZStack(alignment: .top) {
             if frontMounted {
-                CardView(model: model, onCopy: onCopy, onRestore: onRestore, onAllowExit: onAllowExit, onInstall: onInstall,
+                CardView(model: model, onCopy: onCopy, onRestore: onRestore, onProbe: onProbe, onAllowExit: onAllowExit, onInstall: onInstall,
                          onUpdate: onUpdate, onOpenRelease: onOpenRelease,
                          onShowDetail: { detail.showing = true })
                     .modifier(FlipFace(angle: angle, isBack: false))
@@ -108,7 +109,7 @@ struct DetailPage: View {
                 if let c = model.current { detail.reload(c) }
             }
             if model.blocked {
-                Notice(symbol: "xmark.shield", text: "当前处于断网状态，恢复放行网络后才能查询详情。")
+                Notice(symbol: "xmark.shield", text: "当前处于断网状态，恢复网络后才能查询详情。")
             } else if let info = model.current {
                 TabSwitcher(detail: detail)
                 switch detail.tab {

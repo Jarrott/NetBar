@@ -70,6 +70,11 @@ struct Screenshots {
             t.trustedASNs = Set([t.current?.asn].compactMap { $0 }.compactMap { NetworkCheck.asnNumber($0) }.map(String.init))
             save(CardView(model: t, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/trusted.png")
+            let pn = blockedModel(); pn.probeNote = "出口还是 198.51.100.7，节点没有切换成功，已重新断网（放行 0.3 秒）。"
+            save(CardView(model: pn, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
+                 to: "\(review)/probe-note.png")
+            let pp = blockedModel(); pp.probing = true
+            save(CardView(model: pp, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/probing.png")
             let d = sampleModel(); d.updateVersion = "1.2.0"; d.updating = true
             save(CardView(model: d, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/updating.png")
@@ -256,7 +261,7 @@ private struct Dropdown: View {
             CardView(model: model, onCopy: { _ in }, onShowDetail: {})
             divider
             if let v = model.updateVersion { row("arrow.down.circle", "升级到 \(v)") }
-            if model.blocked { row("checkmark.shield", "恢复放行网络") }
+            if model.blocked { row("checkmark.shield", "检测并恢复网络") }
             row("arrow.clockwise", "立即刷新", key: "R")
             row("doc.on.doc", "复制出口 IP", key: "C")
             row(model.webrtcMode.symbol, "WebRTC：\(model.webrtcMode.title)", submenu: true, highlighted: webrtcOpen)

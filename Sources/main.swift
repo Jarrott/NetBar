@@ -279,9 +279,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func refresh() {
         model.localAddresses = LocalNet.addresses()
         if model.blocked {
+            if model.probing { return }   // 「检测并恢复」正在短暂放行
             // 断网期间出口请求本来就发不出去，只确认防火墙规则是否还在（例如重启后会失效）
             Task { @MainActor in
-                if await Self.background({ KillSwitch.status() }) == .open {
+                if await Self.background({ KillSwitch.status() }) == .open, !self.model.probing {
                     self.model.blocked = false
                     self.updateTitle()
                     self.refresh()
@@ -377,7 +378,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.model.blockedIP = info?.ip
                 self.model.guardWarning = nil
                 self.model.allowedReason = nil
-                self.notify("⛔️ 已断开出口网络", "\(reason)  \(info?.ip ?? "")。在 NetBar 里点「恢复放行网络」可以恢复。")
+                self.model.probeNote = nil
+                self.notify("⛔️ 已断开出口网络", "\(reason)  \(info?.ip ?? "")。切换节点后在 NetBar 里点「检测并恢复」。")
             } else {
                 self.model.guardWarning = "检测到危险出口：\(reason)，但断网失败。请尝试重新安装断网组件。"
                 self.model.helperInstalled = KillSwitch.status() != .notInstalled
@@ -400,9 +402,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.model.blockReason = nil
             self.model.blockedAt = nil
             self.model.blockedIP = nil
+            self.model.probeNote = nil
             self.updateTitle()
             self.resizeCard()
             self.scheduleRefresh(after: 1.0)
+        }
+    }
+
+    /// 断网期间短暂放行，检测当前出口：安全就保持恢复，不安全或检测不到就立即重新断网。
+    /// 断网时所有出站连接（包括代理连到节点的连接）都发不出去，不放行就无法知道新节点是否可用。
+    @objc private func probeAndRestore() {
+        guard model.blocked, !model.probing else { return }
+        model.probing = true
+        model.probeNote = nil
+        resizeCard()
+        Task { @MainActor in
+            defer {
+                self.model.probing = false
+                self.updateTitle()
+                self.resizeCard()
+            }
+            guard await Self.background({ KillSwitch.unblock() }) else {
+                self.alert("检测失败", "无法调用断网组件。可以在「设置 → 安全防护」里卸载后重新安装。")
+                return
+            }
+            let opened = Date()
+            func seconds() -> String { String(format: "%.1f", Date().timeIntervalSince(opened)) }
+
+            // 先用快速检测看出口有没有变：没变就不必再做完整查询，放行时间最短
+            let quick = await Lookup.quickIP()
+            debugLog("[probe] 快速检测：\(quick?.ip ?? "无") 拦截的是 \(self.model.blockedIP ?? "-")")
+            var info: IPInfo?
+            if let q = quick, q.ip == self.model.blockedIP, let c = self.model.current, c.ip == q.ip {
+                info = c
+            } else if quick != nil {
+                info = await Self.withTimeout(8) { try? await Lookup.fetch() } ?? nil
+            }
+
+            guard let info else {
+                await self.reblock(reason: self.model.blockReason ?? "检测不到出口", info: nil)
+                self.model.probeNote = "没有检测到出口（放行 \(seconds()) 秒）：代理可能还没连上新节点，已重新断网。稍后再试。"
+                return
+            }
+            if let reason = Guard.dangerReason(info) {
+                let same = info.ip == self.model.blockedIP
+                await self.reblock(reason: reason, info: info)
+                self.model.probeNote = same
+                    ? "出口还是 \(info.ip)，节点没有切换成功，已重新断网（放行 \(seconds()) 秒）。"
+                    : "新出口 \(info.ip)（\(info.country)-\(info.kind.rawValue)）仍不安全，已重新断网（放行 \(seconds()) 秒）。"
+                self.apply(.success(info), ms: 0)
+                return
+            }
+            // 安全：保持放行
+            debugLog("[probe] 安全，恢复：\(info.ip)，放行检测用了 \(seconds()) 秒")
+            self.allowedIP = nil
+            self.model.allowedReason = nil
+            self.model.blocked = false
+            self.model.blockReason = nil
+            self.model.blockedAt = nil
+            self.model.blockedIP = nil
+            self.model.probeNote = nil
+            self.apply(.success(info), ms: 0)
+            self.notify("✅ 网络已恢复", "当前出口 \(info.country)-\(info.kind.rawValue)  \(info.ip)")
+        }
+    }
+
+    /// 检测后发现出口仍不安全：重新断网，并记录新的原因和 IP
+    private func reblock(reason: String, info: IPInfo?) async {
+        let ok = await Self.background { KillSwitch.block() }
+        debugLog("[probe] 重新断网：\(reason) ok=\(ok)")
+        if !ok {
+            model.blocked = false
+            model.guardWarning = "检测到危险出口：\(reason)，但重新断网失败。请尝试重新安装断网组件。"
+            return
+        }
+        model.blockReason = reason
+        model.blockedAt = Date()
+        if let info { model.blockedIP = info.ip }
+    }
+
+    nonisolated static func withTimeout<T: Sendable>(_ seconds: TimeInterval,
+                                                      _ op: @escaping @Sendable () async -> T) async -> T? {
+        await withTaskGroup(of: T?.self) { g in
+            g.addTask { await op() }
+            g.addTask { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); return nil }
+            let first = await g.next() ?? nil
+            g.cancelAll()
+            return first
         }
     }
 
@@ -513,6 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             detail: detail,
             onCopy: { [weak self] s in self?.copy(s) },
             onRestore: { [weak self] in self?.restoreNetwork() },
+            onProbe: { [weak self] in self?.probeAndRestore() },
             onAllowExit: { [weak self] in self?.allowCurrentExit() },
             onInstall: { [weak self] in self?.installHelper(auto: false) },
             onUpdate: { [weak self] in self?.startUpdate() },
@@ -526,7 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(.separator())
         updateItem = item("升级到新版本", "arrow.down.circle", #selector(startUpdate))
         m.addItem(updateItem)
-        restoreItem = item("恢复放行网络", "checkmark.shield", #selector(restoreNetwork))
+        restoreItem = item("检测并恢复网络", "checkmark.shield", #selector(probeAndRestore))
         m.addItem(restoreItem)
         refreshItem = item("立即刷新", "arrow.clockwise", #selector(refresh), key: "r")
         m.addItem(refreshItem)
@@ -578,6 +665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshItem.isEnabled = model.online && !model.blocked
         copyItem.isEnabled = model.current != nil
         restoreItem.isHidden = !model.blocked
+        restoreItem.isEnabled = !model.probing
         updateItem.isHidden = model.updateVersion == nil
         updateItem.isEnabled = !model.updating
         updateItem.title = model.updating ? "正在升级…" : "升级到 \(model.updateVersion ?? "")"
@@ -743,9 +831,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         gm.addItem(.separator())
         if model.blocked {
-            let it = item("恢复放行网络", "checkmark.shield", #selector(restoreNetwork))
-            it.isEnabled = model.helperInstalled
+            let it = item("检测并恢复网络", "checkmark.shield", #selector(probeAndRestore))
+            it.isEnabled = model.helperInstalled && !model.probing
             gm.addItem(it)
+            let force = item("强制恢复（不检测）", "exclamationmark.shield", #selector(restoreNetwork))
+            force.isEnabled = model.helperInstalled && !model.probing
+            gm.addItem(force)
         } else {
             let it = item("立即断网", "xmark.shield", #selector(manualBlock))
             it.isEnabled = model.helperInstalled
