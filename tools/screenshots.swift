@@ -61,6 +61,11 @@ struct Screenshots {
             let f = sampleModel(); f.webrtcMode = .block; f.webrtcCheck = .hidden
             save(CardView(model: f, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/webrtc-block.png")
+            let g = sampleModel(); g.current?.locationCorrected = true; g.current?.locationNote = "ip-api 美国 · ipwho.is 韩国 · ip.guide 韩国"
+            save(CardView(model: g, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/loc-corrected.png")
+            let h = sampleModel(); h.current?.locationDisputed = true; h.current?.locationNote = "ip-api 美国 · ipwho.is 韩国 · ip.guide 日本"
+            save(CardView(model: h, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
+                 to: "\(review)/loc-disputed.png")
             let d = sampleModel(); d.updateVersion = "1.2.0"; d.updating = true
             save(CardView(model: d, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/updating.png")

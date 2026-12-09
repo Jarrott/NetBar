@@ -187,11 +187,20 @@ private struct Header: View {
                 .font(.system(size: 34))
             VStack(alignment: .leading, spacing: 2) {
                 Text(info.country).font(.system(size: 17, weight: .semibold))
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                if !subtitle.isEmpty || info.locationNote != nil {
+                    HStack(spacing: 5) {
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if info.locationDisputed {
+                            LocationTag(text: "位置存疑", color: .orange, note: info.locationNote)
+                        } else if info.locationCorrected {
+                            LocationTag(text: "已校正", color: .secondary, note: info.locationNote)
+                        }
+                    }
                 }
             }
             Spacer(minLength: 4)
@@ -215,6 +224,31 @@ private struct Header: View {
                 ProgressView().controlSize(.mini).offset(x: 6, y: -6)
             }
         }
+    }
+}
+
+/// 位置来源有分歧时的小标签，鼠标停留显示各数据源的判断
+private struct LocationTag: View {
+    let text: String
+    let color: Color
+    let note: String?
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().strokeBorder(color.opacity(0.5), lineWidth: 0.8))
+            .fixedSize()
+            .help(helpText)
+    }
+
+    private var helpText: String {
+        let detail = note.map { "各数据源：\($0)" } ?? ""
+        return text == "位置存疑"
+            ? "几个数据源对这个 IP 在哪个国家说法不一，没有多数结论。\(detail)"
+            : "主数据源的位置和其他数据源不一致，已按多数数据源校正。\(detail)"
     }
 }
 

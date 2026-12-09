@@ -43,6 +43,12 @@ struct IPInfo: Equatable {
     var kind: NetKind
     var isProxy: Bool
     var source: String
+    /// 几个数据源对国家的判断互相矛盾，没有多数结论
+    var locationDisputed = false
+    /// 各数据源对位置的判断，例如「ip-api 美国 · ipwho.is 泰国 · ip.guide 泰国」；全部一致时为 nil
+    var locationNote: String?
+    /// 国家是按多数数据源校正过的（和主数据源不同）
+    var locationCorrected = false
 }
 
 struct HistoryEntry: Identifiable {
@@ -106,6 +112,7 @@ enum Lookup {
         "hetzner", "contabo", "leaseweb", "m247", "cogent", "zenlayer", "dmit", "bandwagon",
         "it7", "racknerd", "colocrossing", "cloudflare", "fastly", "gcore", "kamatera",
         "scaleway", "upcloud", "hostinger", "psychz", "quadranet", "multacom", "datacamp",
+        "constant company", "g-core",   // Vultr、G-Core 的 ASN 名称
     ]
 
     static func guessHosting(_ texts: [String]) -> Bool {
@@ -136,7 +143,10 @@ enum Lookup {
         let mobile = (j["mobile"] as? Bool) ?? false
         let kind: NetKind
         if mobile { kind = .mobile }
-        else if hosting || guessHosting([isp, org, asn]) { kind = .hosting }
+        // 关键词兜底只看 ASN 名称（实际在用这段地址的运营商）。
+        // isp / org 常常是地址的登记公司：例如 Cogent 把 38.x 的地址租给亚洲的家宽运营商，
+        // 看登记公司会把这些家宽 IP 误判成机房。
+        else if hosting || guessHosting([asn]) { kind = .hosting }
         else { kind = .residential }
         let code = j["countryCode"] as? String ?? ""
         return IPInfo(
@@ -173,15 +183,134 @@ enum Lookup {
             region: j["region"] as? String ?? "",
             city: j["city"] as? String ?? "",
             isp: isp, org: org, asn: asn,
-            kind: guessHosting([isp, org, conn["domain"] as? String ?? ""]) ? .hosting : .unknown,
+            kind: guessHosting([org]) ? .hosting : .unknown,   // org 是 ASN 的运营商；isp、domain 可能是登记公司
             isProxy: false,
             source: "ipwho.is"
         )
     }
 
     static func fetch() async throws -> IPInfo {
-        do { return try await ipAPI() }
-        catch { return try await ipWhoIs() }
+        let info: IPInfo
+        do { info = try await ipAPI() }
+        catch { info = try await ipWhoIs() }
+        return await LocationCheck.apply(to: info)
+    }
+}
+
+// MARK: - 位置交叉校验
+
+/// 出租、转让的地址段，登记信息和实际位置常常不一致（例如登记在美国、实际在泰国使用），
+/// 只看一家数据库容易出错。遇到新 IP 时再问 ipwho.is 和 ip.guide，三家按多数决定国家。
+/// 每个 IP 只查一次，结果缓存 12 小时。
+enum LocationCheck {
+    struct Verdict: Sendable {
+        let code: String          // 多数结论；没有多数时为空
+        let region: String
+        let city: String
+        let note: String?         // 有分歧时列出各家判断
+        let disputed: Bool
+    }
+
+    private actor Cache {
+        var items: [String: (Verdict, Date)] = [:]
+        func get(_ ip: String) -> Verdict? {
+            guard let (v, t) = items[ip], Date().timeIntervalSince(t) < 12 * 3600 else { return nil }
+            return v
+        }
+        func set(_ ip: String, _ v: Verdict) {
+            if items.count > 200 { items.removeAll() }
+            items[ip] = (v, Date())
+        }
+    }
+    private static let cache = Cache()
+
+    static func apply(to info: IPInfo) async -> IPInfo {
+        guard !info.ip.isEmpty, info.ip != "?" else { return info }
+        let verdict: Verdict
+        if let v = await cache.get(info.ip) {
+            verdict = v
+        } else {
+            guard let v = await check(info) else { return info }   // 另外两家都没响应：不校正，下次再查
+            await cache.set(info.ip, v)
+            verdict = v
+        }
+        var out = info
+        out.locationNote = verdict.note
+        out.locationDisputed = verdict.disputed
+        if !verdict.code.isEmpty, verdict.code.uppercased() != info.countryCode.uppercased() {
+            out.countryCode = verdict.code
+            out.country = Lookup.countryName(code: verdict.code, fallback: verdict.code)
+            out.region = verdict.region
+            out.city = verdict.city
+            out.locationCorrected = true
+        }
+        return out
+    }
+
+    private struct Vote { let source: String; let code: String; let region: String; let city: String }
+
+    private static func check(_ info: IPInfo) async -> Verdict? {
+        async let who = info.source == "ipwho.is" ? nil : ipWhoIs(info.ip)
+        async let guide = ipGuide(info.ip)
+        let others = [await who, await guide].compactMap { $0 }
+        guard !others.isEmpty else { return nil }
+
+        let votes = [Vote(source: info.source.replacingOccurrences(of: ".com", with: ""),
+                          code: info.countryCode.uppercased(), region: info.region, city: info.city)] + others
+        var counts: [String: Int] = [:]
+        for v in votes where !v.code.isEmpty { counts[v.code, default: 0] += 1 }
+        let top = counts.max { $0.value < $1.value }
+        let unanimous = counts.count <= 1
+        let note = unanimous ? nil : votes.map {
+            "\($0.source) \($0.code.isEmpty ? "未知" : Lookup.countryName(code: $0.code, fallback: $0.code))"
+        }.joined(separator: " · ")
+
+        guard let top, top.value >= 2 else {
+            return Verdict(code: "", region: "", city: "", note: note, disputed: !unanimous)
+        }
+        // 多数结论：地区、城市取第一个投给它的数据源（主数据源优先）
+        let pick = votes.first { $0.code == top.key }!
+        return Verdict(code: top.key, region: pick.region, city: pick.city, note: note, disputed: false)
+    }
+
+    private static func ipWhoIs(_ ip: String) async -> Vote? {
+        guard let url = URL(string: "https://ipwho.is/\(ip)?lang=zh-CN"),
+              let (data, _) = try? await Lookup.freshData(from: url, timeout: 4),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (j["success"] as? Bool) == true,
+              let code = j["country_code"] as? String, !code.isEmpty else { return nil }
+        return Vote(source: "ipwho.is", code: code.uppercased(),
+                    region: j["region"] as? String ?? "", city: j["city"] as? String ?? "")
+    }
+
+    private static func ipGuide(_ ip: String) async -> Vote? {
+        guard let url = URL(string: "https://ip.guide/\(ip)"),
+              let (data, _) = try? await Lookup.freshData(from: url, timeout: 4),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let loc = j["location"] as? [String: Any],
+              let name = loc["country"] as? String,
+              let code = regionCode(englishName: name) else { return nil }
+        return Vote(source: "ip.guide", code: code, region: "", city: loc["city"] as? String ?? "")
+    }
+
+    /// ip.guide 只给英文国家名，换成两位代码
+    private static let codesByName: [String: String] = {
+        let en = Locale(identifier: "en_US")
+        var m: [String: String] = [:]
+        for code in Locale.Region.isoRegions.map(\.identifier) where code.count == 2 {
+            if let n = en.localizedString(forRegionCode: code) { m[n.lowercased()] = code }
+        }
+        // 常见的另一种写法
+        for (n, c) in [("united states of america", "US"), ("south korea", "KR"), ("korea, republic of", "KR"),
+                       ("russian federation", "RU"), ("viet nam", "VN"), ("taiwan, province of china", "TW"),
+                       ("hong kong sar china", "HK"), ("macao sar china", "MO"), ("myanmar", "MM"), ("burma", "MM")] {
+            m[n] = c
+        }
+        return m
+    }()
+
+    static func regionCode(englishName: String) -> String? {
+        codesByName[englishName.lowercased()]
     }
 }
 
