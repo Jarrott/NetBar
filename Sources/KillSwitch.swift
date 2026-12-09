@@ -38,8 +38,49 @@ enum Guard {
         set { d.set(newValue, forKey: "guard.installDeclined") }
     }
 
+    /// 危险地区也按运营商（ASN）的注册国家判断：地址在泰国、运营商注册在缅甸，也算缅甸（默认开）
+    static var checkASNCountry: Bool {
+        get { d.object(forKey: "guard.asnCountry") as? Bool ?? true }
+        set { d.set(newValue, forKey: "guard.asnCountry") }
+    }
+
+    // MARK: 可信出口 / 锁定出口
+
+    /// 锁定：只允许可信出口（按 ASN），其他一律断网
+    static var lockEnabled: Bool {
+        get { d.bool(forKey: "guard.lock") }
+        set { d.set(newValue, forKey: "guard.lock") }
+    }
+
+    /// 可信出口网络：ASN 号 → 名称。可信出口不会触发断网，也不检查其他条件
+    static var allowedExits: [String: String] {
+        get { d.dictionary(forKey: "guard.allowedExits") as? [String: String] ?? [:] }
+        set { d.set(newValue, forKey: "guard.allowedExits") }
+    }
+
+    static var lockActive: Bool { lockEnabled && !allowedExits.isEmpty }
+    static let lockReasonPrefix = "不在可信的出口网络"
+
+    /// 把出口所在的网络加进可信列表；拿不到 ASN 时返回 false
+    @discardableResult
+    static func allow(_ info: IPInfo) -> Bool {
+        guard let n = NetworkCheck.asnNumber(info.asn) else { return false }
+        var m = allowedExits
+        let name = NetworkCheck.asnName(info.asn)
+        m[String(n)] = name.isEmpty ? info.isp : name
+        allowedExits = m
+        return true
+    }
+
+    static func isAllowed(_ info: IPInfo) -> Bool {
+        NetworkCheck.asnNumber(info.asn).map { allowedExits[String($0)] != nil } ?? false
+    }
+
     /// 卡片上显示的触发条件摘要，例如「机房 IP · 中国大陆、朝鲜、缅甸」
     static var summary: String {
+        if lockActive {
+            return "锁定出口：" + allowedExits.sorted { $0.key < $1.key }.map { $0.value }.joined(separator: "、")
+        }
         var parts: [String] = []
         if blockHosting { parts.append("机房 IP") }
         if blockProxyFlag { parts.append("代理标记") }
@@ -48,6 +89,7 @@ enum Guard {
             presetRegions.first { $0.code == code }?.name ?? Lookup.countryName(code: code, fallback: code)
         }
         if !names.isEmpty { parts.append(names.joined(separator: "、")) }
+        if !allowedExits.isEmpty { parts.append("可信 \(allowedExits.count) 个网络") }
         return parts.isEmpty ? "未设置触发条件" : parts.joined(separator: " · ")
     }
 
@@ -59,10 +101,24 @@ enum Guard {
     /// 返回断网原因；安全则返回 nil
     static func dangerReason(_ info: IPInfo) -> String? {
         guard enabled else { return nil }
+        if isAllowed(info) { return nil }   // 可信出口：不检查其他条件
+        if lockActive {
+            let net = info.asn.isEmpty ? (info.isp.isEmpty ? "未知网络" : info.isp) : info.asn
+            return "\(lockReasonPrefix)：\(net)"
+        }
         if !info.countryCode.isEmpty, regions.contains(info.countryCode.uppercased()) {
             return "危险地区：\(info.country)"
         }
-        if blockHosting && info.kind == .hosting { return "机房 IP（\(info.isp)）" }
+        if checkASNCountry, !info.asnCountry.isEmpty, regions.contains(info.asnCountry) {
+            let name = presetRegions.first { $0.code == info.asnCountry }?.name
+                ?? Lookup.countryName(code: info.asnCountry, fallback: info.asnCountry)
+            let asn = NetworkCheck.asnNumber(info.asn).map { "AS\($0)" } ?? "运营商"
+            return "运营商注册在\(name)（\(asn)）"
+        }
+        if blockHosting && info.kind == .hosting {
+            let who = NetworkCheck.asnName(info.asn).isEmpty ? info.isp : NetworkCheck.asnName(info.asn)
+            return "机房 IP（\(who)）"
+        }
         if blockProxyFlag && info.isProxy { return "被标记为代理 / VPN 的 IP" }
         if blockUnknown && info.kind == .unknown { return "类型未知的 IP" }
         return nil

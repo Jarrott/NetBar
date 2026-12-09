@@ -10,6 +10,7 @@ struct CardContainer: View {
     @ObservedObject var detail: DetailStore
     var onCopy: (String) -> Void
     var onRestore: () -> Void = {}
+    var onAllowExit: () -> Void = {}
     var onInstall: () -> Void = {}
     var onUpdate: () -> Void = {}
     var onOpenRelease: () -> Void = {}
@@ -24,7 +25,7 @@ struct CardContainer: View {
     var body: some View {
         ZStack(alignment: .top) {
             if frontMounted {
-                CardView(model: model, onCopy: onCopy, onRestore: onRestore, onInstall: onInstall,
+                CardView(model: model, onCopy: onCopy, onRestore: onRestore, onAllowExit: onAllowExit, onInstall: onInstall,
                          onUpdate: onUpdate, onOpenRelease: onOpenRelease,
                          onShowDetail: { detail.showing = true })
                     .modifier(FlipFace(angle: angle, isBack: false))

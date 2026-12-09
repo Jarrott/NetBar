@@ -96,6 +96,8 @@ struct CardView: View {
     @ObservedObject var model: Model
     var onCopy: (String) -> Void
     var onRestore: () -> Void = {}
+    /// 断网时：把这个出口加进可信列表并恢复
+    var onAllowExit: () -> Void = {}
     var onInstall: () -> Void = {}
     var onUpdate: () -> Void = {}
     var onOpenRelease: () -> Void = {}
@@ -108,7 +110,7 @@ struct CardView: View {
                 UpdateBanner(model: model, onUpdate: onUpdate, onOpenRelease: onOpenRelease)
             }
             if model.blocked {
-                BlockedBanner(model: model, onRestore: onRestore)
+                BlockedBanner(model: model, onRestore: onRestore, onAllowExit: onAllowExit)
             } else if let w = model.guardWarning {
                 WarningBanner(text: w, showInstall: !model.helperInstalled, onInstall: onInstall)
             } else if let a = model.allowedReason {
@@ -208,7 +210,7 @@ private struct Header: View {
                 if let onTapKind {
                     Button(action: onTapKind) { KindBadge(kind: info.kind, showsMore: true) }
                         .buttonStyle(.plain)
-                        .help("查看 IP 详情：纯净度、线路追踪")
+                        .help((info.kindReason.map { "判断依据：\($0)\n" } ?? "") + "点击查看 IP 详情：纯净度、线路追踪")
                 } else {
                     KindBadge(kind: info.kind)
                 }
@@ -415,6 +417,13 @@ private struct LocalList: View {
 private struct BlockedBanner: View {
     @ObservedObject var model: Model
     var onRestore: () -> Void
+    var onAllowExit: () -> Void = {}
+
+    /// 当前出口就是被断网的那个，并且能拿到它的网络（ASN）
+    private var canTrust: Bool {
+        guard let c = model.current, c.ip == model.blockedIP else { return false }
+        return NetworkCheck.asnNumber(c.asn) != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -448,6 +457,22 @@ private struct BlockedBanner: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if canTrust {
+                Button(action: onAllowExit) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus.circle")
+                        Text("信任这个出口网络并恢复")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.8), lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("把这个出口所在的网络（ASN）加进「可信出口」，以后不再因为它断网。可在「设置 → 安全防护」里移除")
+            }
             Text("局域网和本机回环仍可访问，其他出站连接都已拦截。")
                 .font(.system(size: 10))
                 .foregroundStyle(.white.opacity(0.75))

@@ -20,7 +20,7 @@ struct Screenshots {
         let blocked = blockedModel()
         for scheme in [ColorScheme.dark, .light] {
             let name = scheme == .dark ? "dark" : "light"
-            save(Hero(model: blocked, height: 776).environment(\.colorScheme, scheme),
+            save(Hero(model: blocked, height: 812).environment(\.colorScheme, scheme),
                  to: "\(out)/killswitch-\(name).png")
         }
 

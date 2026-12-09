@@ -507,6 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             detail: detail,
             onCopy: { [weak self] s in self?.copy(s) },
             onRestore: { [weak self] in self?.restoreNetwork() },
+            onAllowExit: { [weak self] in self?.allowCurrentExit() },
             onInstall: { [weak self] in self?.installHelper(auto: false) },
             onUpdate: { [weak self] in self?.startUpdate() },
             onOpenRelease: { [weak self] in self?.openReleasePage() },
@@ -671,7 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         toggle("危险出口时自动断网", "enabled", Guard.enabled)
         gm.addItem(.separator())
-        header("触发条件")
+        header(Guard.lockActive ? "触发条件（锁定出口时不生效）" : "触发条件")
         toggle("机房 IP", "hosting", Guard.blockHosting, indent: 1)
         toggle("被标记为代理 / VPN 的 IP", "proxyFlag", Guard.blockProxyFlag, indent: 1)
         toggle("类型未知的 IP", "unknown", Guard.blockUnknown, indent: 1)
@@ -699,6 +700,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rm.addItem(custom)
         regionItem.submenu = rm
         gm.addItem(regionItem)
+        toggle("危险地区也按运营商注册地判断", "asnCountry", Guard.checkASNCountry, indent: 1)
+        gm.items.last?.toolTip = "运营商（ASN）注册在危险地区也断网，例如地址在泰国、运营商注册在缅甸"
+
+        // 可信出口：列表里的网络不会触发断网；锁定后列表以外的一律断网
+        gm.addItem(.separator())
+        header("可信出口")
+        toggle("锁定：只允许可信出口", "lock", Guard.lockEnabled)
+        gm.items.last?.toolTip = "出口变成可信列表以外的网络（按 ASN）就断网，不管数据库把它判成什么类型、哪个国家"
+        let allowed = Guard.allowedExits.sorted { $0.key < $1.key }
+        if allowed.isEmpty {
+            let it = NSMenuItem(title: "还没有可信出口", action: nil, keyEquivalent: "")
+            it.isEnabled = false
+            it.indentationLevel = 1
+            gm.addItem(it)
+        }
+        for (n, name) in allowed {
+            let it = NSMenuItem(title: "AS\(n)  \(name)", action: #selector(removeAllowedExit(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = n
+            it.indentationLevel = 1
+            it.toolTip = "可信：这个网络不会触发断网。点击移除"
+            it.image = NSImage(systemSymbolName: "checkmark.seal", accessibilityDescription: nil)
+            showImage(it)
+            gm.addItem(it)
+        }
+        if let c = model.current, let n = NetworkCheck.asnNumber(c.asn), !Guard.isAllowed(c) {
+            let it = NSMenuItem(title: "信任当前出口（AS\(n) \(NetworkCheck.asnName(c.asn))）",
+                                action: #selector(allowCurrentExitFromMenu), keyEquivalent: "")
+            it.target = self
+            it.indentationLevel = 1
+            it.image = NSImage(systemSymbolName: "plus.circle", accessibilityDescription: nil)
+            showImage(it)
+            gm.addItem(it)
+        }
 
         gm.addItem(.separator())
         if model.blocked {
@@ -727,8 +762,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "hosting": Guard.blockHosting.toggle()
         case "proxyFlag": Guard.blockProxyFlag.toggle()
         case "unknown": Guard.blockUnknown.toggle()
+        case "asnCountry": Guard.checkASNCountry.toggle()
+        case "lock":
+            if !Guard.lockEnabled && Guard.allowedExits.isEmpty {
+                // 第一次打开时自动把当前出口加进去，否则会立刻断网
+                guard let c = model.current, Guard.allow(c) else {
+                    alert("暂时无法锁定出口", "还没有检测到当前出口所在的网络（ASN）。等出口检测完成后再试。")
+                    return
+                }
+                notify("🔒 已锁定出口", "只允许 \(NetworkCheck.asnName(c.asn))，出口变成其他网络会立即断网。")
+            }
+            Guard.lockEnabled.toggle()
         default: return
         }
+        if let c = model.current { checkGuard(c) }
+        syncGuard()
+    }
+
+    @objc private func allowCurrentExitFromMenu() { allowCurrentExit() }
+
+    /// 把当前出口所在的网络加进可信列表；如果正是它导致了断网，顺便恢复
+    private func allowCurrentExit() {
+        guard let c = model.current, Guard.allow(c) else {
+            alert("无法信任这个出口", "没有拿到这个出口所在的网络（ASN）。")
+            return
+        }
+        syncGuard()
+        if model.blocked, model.blockedIP == c.ip, Guard.dangerReason(c) == nil {
+            restoreNetwork()
+        } else {
+            checkGuard(c)
+        }
+    }
+
+    @objc private func removeAllowedExit(_ sender: NSMenuItem) {
+        guard let n = sender.representedObject as? String, let name = Guard.allowedExits[n] else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "从可信出口移除 AS\(n)？"
+        a.informativeText = "\(name)\n移除后，这个网络会重新按断网条件检查\(Guard.lockEnabled ? "；锁定状态下会直接断网" : "")。"
+        a.addButton(withTitle: "移除")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        var m = Guard.allowedExits
+        m[n] = nil
+        Guard.allowedExits = m
         if let c = model.current { checkGuard(c) }
         syncGuard()
     }

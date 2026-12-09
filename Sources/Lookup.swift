@@ -49,6 +49,10 @@ struct IPInfo: Equatable {
     var locationNote: String?
     /// 国家是按多数数据源校正过的（和主数据源不同）
     var locationCorrected = false
+    /// 运营商（ASN）的注册国家，例如 MM；查不到时为空
+    var asnCountry = ""
+    /// 判成机房的依据，例如「ASN 名称含 IDC」
+    var kindReason: String?
 }
 
 struct HistoryEntry: Identifiable {
@@ -115,9 +119,15 @@ enum Lookup {
         "constant company", "g-core",   // Vultr、G-Core 的 ASN 名称
     ]
 
-    static func guessHosting(_ texts: [String]) -> Bool {
+    static func guessHosting(_ texts: [String]) -> Bool { hostingKeyword(texts) != nil }
+
+    /// 命中的机房关键词。IDC（数据中心）按整词匹配，避免误伤包含这几个字母的名字
+    static func hostingKeyword(_ texts: [String]) -> String? {
         let s = texts.joined(separator: " ").lowercased()
-        return hostingKeywords.contains { s.contains($0) }
+        if let k = hostingKeywords.first(where: { s.contains($0) }) { return k }
+        let words = s.split { !$0.isLetter && !$0.isNumber }
+        if words.contains("idc") { return "idc" }
+        return nil
     }
 
     static func countryName(code: String, fallback: String) -> String {
@@ -142,11 +152,13 @@ enum Lookup {
         let hosting = (j["hosting"] as? Bool) ?? false
         let mobile = (j["mobile"] as? Bool) ?? false
         let kind: NetKind
+        var reason: String?
         if mobile { kind = .mobile }
         // 关键词兜底只看 ASN 名称（实际在用这段地址的运营商）。
         // isp / org 常常是地址的登记公司：例如 Cogent 把 38.x 的地址租给亚洲的家宽运营商，
         // 看登记公司会把这些家宽 IP 误判成机房。
-        else if hosting || guessHosting([asn]) { kind = .hosting }
+        else if hosting { kind = .hosting; reason = "ip-api 标记为机房" }
+        else if let k = hostingKeyword([asn]) { kind = .hosting; reason = "ASN 名称含「\(k.uppercased() == "IDC" ? "IDC（数据中心）" : k)」" }
         else { kind = .residential }
         let code = j["countryCode"] as? String ?? ""
         return IPInfo(
@@ -158,7 +170,8 @@ enum Lookup {
             isp: isp, org: org, asn: asn,
             kind: kind,
             isProxy: (j["proxy"] as? Bool) ?? false,
-            source: "ip-api.com"
+            source: "ip-api.com",
+            kindReason: reason
         )
     }
 
@@ -185,7 +198,8 @@ enum Lookup {
             isp: isp, org: org, asn: asn,
             kind: guessHosting([org]) ? .hosting : .unknown,   // org 是 ASN 的运营商；isp、domain 可能是登记公司
             isProxy: false,
-            source: "ipwho.is"
+            source: "ipwho.is",
+            kindReason: hostingKeyword([org]).map { "ASN 名称含「\($0)」" }
         )
     }
 
@@ -193,7 +207,88 @@ enum Lookup {
         let info: IPInfo
         do { info = try await ipAPI() }
         catch { info = try await ipWhoIs() }
-        return await LocationCheck.apply(to: info)
+        // 位置交叉校验和运营商分析并行，都按 IP / ASN 缓存，只有遇到新出口时才真正查询
+        async let located = LocationCheck.apply(to: info)
+        async let profile = NetworkCheck.profile(asn: info.asn)
+        return NetworkCheck.merge(await located, await profile)
+    }
+}
+
+// MARK: - 运营商分析
+
+/// 用 ip.guide 的 ASN 数据分析「实际在用这段地址的运营商」：
+/// - 注册国家：用来和危险地区比较（地址在泰国、运营商注册在缅甸这种情况）
+/// - IP 租赁网络：只宣告零散的 /24 小段，而且来自好几个毫不相干的地址大段（美国、欧洲、非洲…租来的），
+///   这是卖「原生 IP」、VPS、代理的网络的典型特征；正常的宽带运营商用的是自己的整块地址
+/// 每个 ASN 只查一次，缓存 24 小时
+enum NetworkCheck {
+    struct Profile: Sendable {
+        let country: String
+        let name: String      // 完整的 ASN 名称，例如「JASTEL-NETWORK-IDC - JasTel Network」，比 ip-api 给的更全
+        let leased: String?   // 判成 IP 租赁网络时的说明
+    }
+
+    private actor Cache {
+        var items: [Int: (Profile, Date)] = [:]
+        func get(_ n: Int) -> Profile? {
+            guard let (p, t) = items[n], Date().timeIntervalSince(t) < 24 * 3600 else { return nil }
+            return p
+        }
+        func set(_ n: Int, _ p: Profile) {
+            if items.count > 200 { items.removeAll() }
+            items[n] = (p, Date())
+        }
+    }
+    private static let cache = Cache()
+
+    /// 「AS133524 Global Technology」→ 133524
+    static func asnNumber(_ s: String) -> Int? {
+        guard let r = s.range(of: #"AS(\d+)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return Int(s[r].dropFirst(2))
+    }
+
+    /// 「AS133524 Global Technology Co., Ltd.」→「Global Technology Co., Ltd.」
+    static func asnName(_ s: String) -> String {
+        guard let r = s.range(of: #"^AS\d+\s*"#, options: [.regularExpression, .caseInsensitive]) else { return s }
+        return String(s[r.upperBound...])
+    }
+
+    static func profile(asn: String) async -> Profile? {
+        guard let n = asnNumber(asn) else { return nil }
+        if let p = await cache.get(n) { return p }
+        guard let url = URL(string: "https://ip.guide/AS\(n)"),
+              let (data, _) = try? await Lookup.freshData(from: url, timeout: 5),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let v4 = (j["routes"] as? [String: Any])?["v4"] as? [String] ?? []
+        let p = Profile(country: (j["country"] as? String ?? "").uppercased(),
+                        name: j["name"] as? String ?? "", leased: leasedReason(v4))
+        await cache.set(n, p)
+        return p
+    }
+
+    /// 至少 8 段、九成以上是 /24 或更小、分散在 4 个以上不同的 /8 地址大段
+    static func leasedReason(_ prefixes: [String]) -> String? {
+        let lens = prefixes.compactMap { $0.split(separator: "/").last.flatMap { Int($0) } }
+        guard prefixes.count >= 8, lens.count == prefixes.count else { return nil }
+        let small = lens.filter { $0 >= 24 }.count
+        let blocks = Set(prefixes.compactMap { $0.split(separator: ".").first }).count
+        guard Double(small) / Double(lens.count) >= 0.9, blocks >= 4 else { return nil }
+        return "IP 租赁网络：\(prefixes.count) 个零散小段，来自 \(blocks) 个不同的地址大段"
+    }
+
+    static func merge(_ info: IPInfo, _ p: Profile?) -> IPInfo {
+        guard let p else { return info }
+        var out = info
+        out.asnCountry = p.country
+        guard out.kind == .residential || out.kind == .unknown else { return out }
+        if let k = Lookup.hostingKeyword([p.name]) {
+            out.kind = .hosting
+            out.kindReason = "ASN 名称（\(p.name)）含「\(k.uppercased() == "IDC" ? "IDC（数据中心）" : k)」"
+        } else if let r = p.leased {
+            out.kind = .hosting
+            out.kindReason = r
+        }
+        return out
     }
 }
 
