@@ -210,7 +210,8 @@ enum Lookup {
         // 位置交叉校验和运营商分析并行，都按 IP / ASN 缓存，只有遇到新出口时才真正查询
         async let located = LocationCheck.apply(to: info)
         async let profile = NetworkCheck.profile(asn: info.asn)
-        return NetworkCheck.merge(await located, await profile)
+        async let tags = NetworkCheck.asnNumber(info.asn).asyncMap { await ASNTags.shared.tags(for: $0) }
+        return NetworkCheck.merge(await located, await profile, tags: await tags ?? nil)
     }
 }
 
@@ -276,19 +277,140 @@ enum NetworkCheck {
         return "IP 租赁网络：\(prefixes.count) 个零散小段，来自 \(blocks) 个不同的地址大段"
     }
 
-    static func merge(_ info: IPInfo, _ p: Profile?) -> IPInfo {
-        guard let p else { return info }
+    /// 综合判断线路类型。和 ping0.cc 一样「要有证据才算家宽」：
+    /// ip-api 的机房 / 移动标记、ASN 名称、IP 租赁网络特征之外，再看 bgp.tools 对这个运营商的分类，
+    /// 只有被认定为家庭宽带（或卫星、商业宽带）的才算家宽，被认定为移动网络的算移动，其余算机房。
+    static func merge(_ info: IPInfo, _ p: Profile?, tags: Set<String>?) -> IPInfo {
         var out = info
-        out.asnCountry = p.country
+        if let p { out.asnCountry = p.country }
         guard out.kind == .residential || out.kind == .unknown else { return out }
-        if let k = Lookup.hostingKeyword([p.name]) {
+        if let p, let k = Lookup.hostingKeyword([p.name]) {
             out.kind = .hosting
             out.kindReason = "ASN 名称（\(p.name)）含「\(k.uppercased() == "IDC" ? "IDC（数据中心）" : k)」"
-        } else if let r = p.leased {
+            return out
+        }
+        if let r = p?.leased {
             out.kind = .hosting
             out.kindReason = r
+            return out
+        }
+        guard let tags else { return out }   // 分类数据暂时拿不到：保留原来的判断
+        let home = tags.contains("dsl") || tags.contains("satnet")
+        let mobile = tags.contains("mobile")
+        let business = tags.contains("biznet") || tags.contains("corp")
+        let server = tags.contains("vpsh") || tags.contains("vpn") || tags.contains("cdn")
+        if home {
+            out.kind = .residential
+            out.kindReason = "bgp.tools：家庭宽带运营商"
+        } else if mobile {
+            out.kind = .mobile
+            out.kindReason = "bgp.tools：移动运营商"
+        } else if server {
+            out.kind = .hosting
+            out.kindReason = "bgp.tools：服务器托管 / VPN 网络"
+        } else if business {
+            out.kind = .residential
+            out.kindReason = "bgp.tools：商业宽带"
+        } else {
+            out.kind = .hosting
+            out.kindReason = "不是已知的家庭宽带或移动运营商（bgp.tools 没有收录为接入网络）"
         }
         return out
+    }
+}
+
+// MARK: - 运营商分类（bgp.tools）
+
+/// bgp.tools 给运营商（ASN）打的分类标签：家庭宽带、移动、商业宽带、服务器托管、VPN、CDN 等。
+/// 下载公开的标签列表（共约 300 KB）保存在本地，每周更新一次；查询时不会把出口 IP 发给 bgp.tools。
+actor ASNTags {
+    static let shared = ASNTags()
+    static let tagNames = ["dsl", "mobile", "satnet", "biznet", "corp", "vpsh", "vpn", "cdn"]
+
+    private var table: [Int: Set<String>]?
+    private var updatedAt: Date?
+    private var lastAttempt: Date?
+    private var loading: Task<[Int: Set<String>]?, Never>?
+
+    private static var cacheURL: URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.netbar", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("asn-tags.json")
+    }
+
+    /// 这个运营商的标签；分类数据拿不到时返回 nil（不要据此判断）
+    func tags(for asn: Int) async -> Set<String>? {
+        guard let t = await load() else { return nil }
+        return t[asn] ?? []
+    }
+
+    private func load() async -> [Int: Set<String>]? {
+        if table == nil { readCache() }
+        if let t = table, let d = updatedAt, Date().timeIntervalSince(d) < 7 * 86400 { return t }
+        // 需要更新：下载失败时继续用旧数据，一小时后再试
+        if let a = lastAttempt, Date().timeIntervalSince(a) < 3600 { return table }
+        if let loading { return await loading.value ?? table }
+        lastAttempt = Date()
+        let task = Task { await Self.download() }
+        loading = task
+        let fresh = await task.value
+        loading = nil
+        if let fresh {
+            table = fresh
+            updatedAt = Date()
+            writeCache(fresh)
+        }
+        return table
+    }
+
+    private static func download() async -> [Int: Set<String>]? {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 15
+        // bgp.tools 要求 User-Agent 写明是哪个程序
+        cfg.httpAdditionalHeaders = ["User-Agent": "NetBar/\(Updater.currentVersion) (+https://github.com/\(Updater.repo))"]
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        var table: [Int: Set<String>] = [:]
+        for tag in tagNames {
+            guard let url = URL(string: "https://bgp.tools/tags/\(tag).csv"),
+                  let (data, resp) = try? await session.data(from: url),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let text = String(data: data, encoding: .utf8) else { return nil }
+            var count = 0
+            for line in text.split(whereSeparator: \.isNewline) {
+                guard line.hasPrefix("AS"), let n = Int(line.dropFirst(2).prefix { $0.isNumber }) else { continue }
+                table[n, default: []].insert(tag)
+                count += 1
+            }
+            if tag == "dsl" && count < 1000 { return nil }   // 数据明显不完整就不用，免得把宽带误判成机房
+        }
+        return table
+    }
+
+    private func readCache() {
+        guard let data = try? Data(contentsOf: Self.cacheURL),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ts = j["updated"] as? Double,
+              let raw = j["tags"] as? [String: [String]] else { return }
+        var t: [Int: Set<String>] = [:]
+        for (k, v) in raw { if let n = Int(k) { t[n] = Set(v) } }
+        table = t
+        updatedAt = Date(timeIntervalSince1970: ts)
+    }
+
+    private func writeCache(_ t: [Int: Set<String>]) {
+        var raw: [String: [String]] = [:]
+        for (k, v) in t { raw[String(k)] = v.sorted() }
+        let j: [String: Any] = ["updated": Date().timeIntervalSince1970, "tags": raw]
+        if let data = try? JSONSerialization.data(withJSONObject: j) { try? data.write(to: Self.cacheURL) }
+    }
+}
+
+extension Optional {
+    func asyncMap<T>(_ f: (Wrapped) async -> T) async -> T? {
+        guard let v = self else { return nil }
+        return await f(v)
     }
 }
 
