@@ -66,6 +66,10 @@ struct Screenshots {
             let h = sampleModel(); h.current?.locationDisputed = true; h.current?.locationNote = "ip-api 美国 · ipwho.is 韩国 · ip.guide 日本"
             save(CardView(model: h, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/loc-disputed.png")
+            let t = sampleModel(); t.current?.kind = .hosting
+            t.trustedASNs = Set([t.current?.asn].compactMap { $0 }.compactMap { NetworkCheck.asnNumber($0) }.map(String.init))
+            save(CardView(model: t, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
+                 to: "\(review)/trusted.png")
             let d = sampleModel(); d.updateVersion = "1.2.0"; d.updating = true
             save(CardView(model: d, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/updating.png")

@@ -20,6 +20,8 @@ final class Model: ObservableObject {
     @Published var helperInstalled = false
     @Published var guardEnabled = true
     @Published var guardSummary = ""
+    /// 可信出口的 ASN 编号
+    @Published var trustedASNs: Set<String> = []
 
     // 应用内升级
     @Published var updateVersion: String?
@@ -52,6 +54,18 @@ enum StatusBadge {
             color.setFill()
             NSBezierPath(roundedRect: r, xRadius: 4.5, yRadius: 4.5).fill()
             (text as NSString).draw(at: NSPoint(x: 5, y: (h - ts.height) / 2 + 0.5), withAttributes: attrs)
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+
+    /// 可信出口：用一个绿色圆点代替类型标签
+    static func dot(color: NSColor = .systemGreen) -> NSImage {
+        let d: CGFloat = 8
+        let img = NSImage(size: NSSize(width: d + 2, height: 15), flipped: false) { r in
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 1, y: (r.height - d) / 2, width: d, height: d)).fill()
             return true
         }
         img.isTemplate = false
@@ -123,7 +137,9 @@ struct CardView: View {
             if !model.online {
                 StatusBlock(symbol: "wifi.slash", title: "网络未连接", detail: "恢复连接后会自动检测")
             } else if let c = model.current {
-                Header(info: c, refreshing: model.refreshing, onTapKind: onShowDetail)
+                Header(info: c, refreshing: model.refreshing,
+                       trusted: NetworkCheck.asnNumber(c.asn).map { model.trustedASNs.contains(String($0)) } ?? false,
+                       onTapKind: onShowDetail)
                 IPRow(ip: c.ip, onCopy: onCopy)
                 if let e = model.lastError {
                     Label("最近一次检测失败：\(e)", systemImage: "exclamationmark.triangle.fill")
@@ -173,6 +189,7 @@ private struct StatusBlock: View {
 private struct Header: View {
     let info: IPInfo
     let refreshing: Bool
+    var trusted = false
     var onTapKind: (() -> Void)? = nil
 
     private var subtitle: String {
@@ -214,7 +231,15 @@ private struct Header: View {
                 } else {
                     KindBadge(kind: info.kind)
                 }
-                if info.isProxy {
+                if trusted {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                        Text("可信出口")
+                    }
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .help("你已信任这个出口网络，不会因为线路类型而断网")
+                } else if info.isProxy {
                     Text("已标记为代理")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.orange)

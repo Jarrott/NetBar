@@ -160,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func syncGuard() {
         model.guardEnabled = Guard.enabled
         model.guardSummary = Guard.summary
+        model.trustedASNs = Set(Guard.allowedExits.keys)
+        updateTitle()
         resizeCard()
     }
 
@@ -476,7 +478,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if Prefs.showCity, !c.city.isEmpty, c.city != c.country { text += "·" + c.city }
             if Prefs.showIP { text += "  " + c.ip }
             if model.lastError != nil { text = "⚠︎ " + text }   // 仍显示上一次成功的结果
-            image = StatusBadge.image(text: c.kind.rawValue, color: c.kind.color)
+            // 信任过的出口只显示绿点；卡片里的线路类型照常显示
+            image = Guard.isAllowed(c) ? StatusBadge.dot()
+                                       : StatusBadge.image(text: c.kind.rawValue, color: c.kind.color)
         } else if model.lastError != nil {
             text = "检测失败"
             image = StatusBadge.symbol("exclamationmark.triangle")
@@ -487,7 +491,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         button.title = text.isEmpty ? "" : text + " "
         button.image = image
-        button.toolTip = model.current.map { "\($0.ip)\n\($0.isp)\n\($0.asn)" }
+        button.toolTip = model.current.map {
+            "\($0.ip)\n\($0.isp)\n\($0.asn)\n\($0.kind.rawValue)" + (Guard.isAllowed($0) ? " · 可信出口" : "")
+        }
         debugLog("[title] \(text) [\(model.blocked ? "已断网" : model.current?.kind.rawValue ?? "-")]")
     }
 
