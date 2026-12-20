@@ -73,6 +73,9 @@ struct Screenshots {
             let pn = blockedModel(); pn.probeNote = "出口还是 198.51.100.7，节点没有切换成功，已重新断网（放行 0.3 秒）。"
             save(CardView(model: pn, onCopy: { _ in }).background(Color(white: 0.17)).environment(\.colorScheme, .dark),
                  to: "\(review)/probe-note.png")
+            let an = blockedModel(); an.nextAutoProbe = Date().addingTimeInterval(120)
+            an.probeNote = "自动检测 17:31：出口还是 198.51.100.7，节点没有切换成功，已重新断网（放行 0.3 秒）。"
+            save(CardView(model: an, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/auto-probe.png")
             let pp = blockedModel(); pp.probing = true
             save(CardView(model: pp, onCopy: { _ in }).background(Color(white: 0.96)), to: "\(review)/probing.png")
             let d = sampleModel(); d.updateVersion = "1.2.0"; d.updating = true
@@ -164,6 +167,7 @@ struct Screenshots {
         m.blockReason = "机房 IP（\(jp.isp)）"
         m.blockedIP = jp.ip
         m.blockedAt = m.lastUpdate
+        m.nextAutoProbe = m.lastUpdate?.addingTimeInterval(60)
         m.helperInstalled = true
         return m
     }

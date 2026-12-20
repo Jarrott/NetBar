@@ -44,6 +44,23 @@ enum Guard {
         set { d.set(newValue, forKey: "guard.asnCountry") }
     }
 
+    /// 自动断网后定时短暂放行、检测出口，安全就自动恢复（默认开；手动断网不自动检测）
+    static var autoRecover: Bool {
+        get { d.object(forKey: "guard.autoRecover") as? Bool ?? true }
+        set { d.set(newValue, forKey: "guard.autoRecover") }
+    }
+
+    /// 当前的断网是用户手动点的（重启 NetBar 后也要知道，避免自动恢复）
+    static var manualBlock: Bool {
+        get { d.bool(forKey: "guard.manualBlock") }
+        set { d.set(newValue, forKey: "guard.manualBlock") }
+    }
+
+    /// 自动检测的间隔：第 1 次 1 分钟后，第 2 次再过 2 分钟，之后每 5 分钟
+    static func autoRecoverDelay(attempt: Int) -> TimeInterval {
+        [60, 120, 300][min(attempt, 2)]
+    }
+
     // MARK: 可信出口 / 锁定出口
 
     /// 锁定：只允许可信出口（按 ASN），其他一律断网

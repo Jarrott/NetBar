@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var webrtcCheckedIP: String?
     private var webrtcCheckSeq = 0
     private var webrtcWarnedIP: String?
+    private var autoProbeWork: DispatchWorkItem?
+    private var autoProbeAttempt = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -63,8 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.model.helperInstalled = st != .notInstalled
             if st == .blocked {
                 self.model.blocked = true
-                self.model.blockReason = "上次运行时已断网"
+                self.model.blockReason = Guard.manualBlock ? "手动断网" : "上次运行时已断网"
                 self.model.blockedAt = Date()
+                self.autoProbeAttempt = 0
+                self.scheduleAutoProbe()
                 self.updateTitle()
                 self.resizeCard()
             }
@@ -284,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor in
                 if await Self.background({ KillSwitch.status() }) == .open, !self.model.probing {
                     self.model.blocked = false
+                    self.cancelAutoProbe()
                     self.updateTitle()
                     self.refresh()
                 }
@@ -379,7 +384,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.model.guardWarning = nil
                 self.model.allowedReason = nil
                 self.model.probeNote = nil
-                self.notify("⛔️ 已断开出口网络", "\(reason)  \(info?.ip ?? "")。切换节点后在 NetBar 里点「检测并恢复」。")
+                Guard.manualBlock = reason == "手动断网"
+                self.autoProbeAttempt = 0
+                self.scheduleAutoProbe()
+                let next = Guard.autoRecover && !Guard.manualBlock ? "1 分钟后自动检测，安全就自动恢复。" : "切换节点后在 NetBar 里点「检测并恢复」。"
+                self.notify("⛔️ 已断开出口网络", "\(reason)  \(info?.ip ?? "")。\(next)")
             } else {
                 self.model.guardWarning = "检测到危险出口：\(reason)，但断网失败。请尝试重新安装断网组件。"
                 self.model.helperInstalled = KillSwitch.status() != .notInstalled
@@ -403,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.model.blockedAt = nil
             self.model.blockedIP = nil
             self.model.probeNote = nil
+            self.cancelAutoProbe()
             self.updateTitle()
             self.resizeCard()
             self.scheduleRefresh(after: 1.0)
@@ -411,14 +421,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 断网期间短暂放行，检测当前出口：安全就保持恢复，不安全或检测不到就立即重新断网。
     /// 断网时所有出站连接（包括代理连到节点的连接）都发不出去，不放行就无法知道新节点是否可用。
-    @objc private func probeAndRestore() {
+    @objc private func probeAndRestore() { probe(auto: false) }
+
+    private func probe(auto: Bool) {
         guard model.blocked, !model.probing else { return }
+        cancelAutoProbe()
         model.probing = true
         model.probeNote = nil
         resizeCard()
         Task { @MainActor in
             defer {
                 self.model.probing = false
+                if self.model.blocked {
+                    // 仍然断网：自动检测按间隔继续；手动点的检测之后也重新开始计时
+                    if auto { self.autoProbeAttempt += 1 }
+                    self.scheduleAutoProbe()
+                    if auto, let n = self.model.probeNote {
+                        self.model.probeNote = "自动检测 \(Fmt.hm.string(from: Date()))：" + n
+                    }
+                }
                 self.updateTitle()
                 self.resizeCard()
             }
@@ -462,10 +483,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.model.blockedAt = nil
             self.model.blockedIP = nil
             self.model.probeNote = nil
+            Guard.manualBlock = false
             self.apply(.success(info), ms: 0)
-            self.notify("✅ 网络已恢复", "当前出口 \(info.country)-\(info.kind.rawValue)  \(info.ip)")
+            self.notify(auto ? "✅ 已自动恢复网络" : "✅ 网络已恢复",
+                        "检测到安全的出口 \(info.country)-\(info.kind.rawValue)  \(info.ip)")
         }
     }
+
+    /// 自动断网后按间隔安排下一次自动检测；手动断网、关闭了自动恢复时不安排
+    private func scheduleAutoProbe() {
+        autoProbeWork?.cancel()
+        autoProbeWork = nil
+        guard model.blocked, Guard.autoRecover, !Guard.manualBlock, model.helperInstalled else {
+            model.nextAutoProbe = nil
+            return
+        }
+        let delay = Self.debugAutoDelay ?? Guard.autoRecoverDelay(attempt: autoProbeAttempt)
+        let w = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.model.blocked else { return }
+                self.debugLog("[auto] 第 \(self.autoProbeAttempt + 1) 次自动检测")
+                self.probe(auto: true)
+            }
+        }
+        autoProbeWork = w
+        model.nextAutoProbe = Date().addingTimeInterval(delay)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    private func cancelAutoProbe() {
+        autoProbeWork?.cancel()
+        autoProbeWork = nil
+        model.nextAutoProbe = nil
+    }
+
+    /// 调试用：NETBAR_DEBUG_AUTO_DELAY=秒 缩短自动检测间隔
+    private static let debugAutoDelay = ProcessInfo.processInfo.environment["NETBAR_DEBUG_AUTO_DELAY"].flatMap(TimeInterval.init)
 
     /// 检测后发现出口仍不安全：重新断网，并记录新的原因和 IP
     private func reblock(reason: String, info: IPInfo?) async {
@@ -765,6 +818,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         toggle("危险出口时自动断网", "enabled", Guard.enabled)
+        toggle("断网后自动检测，安全就恢复", "autoRecover", Guard.autoRecover)
+        gm.items.last?.toolTip = "自动断网后 1 分钟、3 分钟，之后每 5 分钟短暂放行检测一次出口。手动断网不会自动恢复"
         gm.addItem(.separator())
         header(Guard.lockActive ? "触发条件（锁定出口时不生效）" : "触发条件")
         toggle("机房 IP", "hosting", Guard.blockHosting, indent: 1)
@@ -860,6 +915,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "proxyFlag": Guard.blockProxyFlag.toggle()
         case "unknown": Guard.blockUnknown.toggle()
         case "asnCountry": Guard.checkASNCountry.toggle()
+        case "autoRecover":
+            Guard.autoRecover.toggle()
+            autoProbeAttempt = 0
+            scheduleAutoProbe()
+            resizeCard()
+            return
         case "lock":
             if !Guard.lockEnabled && Guard.allowedExits.isEmpty {
                 // 第一次打开时自动把当前出口加进去，否则会立刻断网

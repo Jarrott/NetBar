@@ -36,6 +36,8 @@ final class Model: ObservableObject {
     @Published var probing = false
     /// 上一次「检测并恢复」的结果，例如「出口仍是 x，已重新断网」
     @Published var probeNote: String?
+    /// 下一次自动检测的时间（自动断网且开启了自动恢复时）
+    @Published var nextAutoProbe: Date?
     @Published var guardWarning: String?
     @Published var allowedReason: String?
 
@@ -519,7 +521,8 @@ private struct BlockedBanner: View {
                 .help("把这个出口所在的网络（ASN）加进「可信出口」，以后不再因为它断网。可在「设置 → 安全防护」里移除")
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("切换节点后点「检测并恢复」，确认安全才恢复网络。")
+                Text(model.nextAutoProbe.map { "\(Fmt.hms.string(from: $0)) 自动检测，出口安全就自动恢复。" }
+                     ?? "切换节点后点「检测并恢复」，确认安全才恢复网络。")
                     .font(.system(size: 10))
                     .foregroundStyle(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
@@ -596,7 +599,9 @@ struct ProtectionTiles: View {
         return model.helperInstalled ? "已就绪" : "未安装"
     }
     private var guardDetail: String {
-        if model.blocked { return "切换节点后点上方「检测并恢复」" }
+        if model.blocked {
+            return model.nextAutoProbe.map { "\(Fmt.hm.string(from: $0)) 自动检测恢复" } ?? "切换节点后点上方「检测并恢复」"
+        }
         if !model.guardEnabled { return "危险出口时不会自动断网" }
         if !model.helperInstalled { return "安装组件后才能自动断网" }
         return model.guardSummary.isEmpty ? "未设置触发条件" : model.guardSummary
